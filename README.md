@@ -64,24 +64,6 @@ flowchart LR
     H["Harness: stages.toml,<br/>regression cases,<br/>report bound to board hash"] -.-> G
 ```
 
-The ten stages, in order (the full gate list for each is in [FRAMEWORK.md, "Stages and gates"](FRAMEWORK.md#stages-and-gates)):
-
-| # | Stage | What it produces | Gate, in short |
-|---|---|---|---|
-| 0 | Requirements and interfaces | requirements, interface documents | signed off; interfaces consistent across units (`tools/icd_check.py`) |
-| 1 | Part selection | BOM with exact ordering codes | every part in the register, ordering code decoded, availability and grade checked (`tools/part_register.py`) |
-| 2 | Part intake | symbols, pin tables, footprints | every non-passive footprint compared with its datasheet (`part_register.py gate`) |
-| 3 | Schematic | schematic, netlist, BOM | ERC clean, rule checks, pad coverage, readability review signed off |
-| 4 | Pre-layout analysis | power, protection, timing, thermal, SI/PI and EMC plan, the design document | every margin inside its limit |
-| 5 | Floorplan and placement | placed board | courtyard and height checks, placement rules, functional groups, the placement looked at |
-| 6 | Routing | routed board | DRC clean with 0 unconnected against the fab's rules, locked copper unchanged, route metrics and length/skew checks, copper plots looked at |
-| 7 | Post-layout simulation | SI, PDN, thermal, copper current, DFM reports as the board needs | each result inside its pass criterion |
-| 8 | Release | fab package: Gerbers, drill, BOM, placement, notes, signoffs | stages 2-7 re-run on the final files; every requirement met, not yet shown or waived by the owner |
-| 9 | Bring-up | test results | the test plan's results recorded |
-
-`python tools/stage_gate.py status --design <board dir>` reports the stage a board has really reached; a design
-declares its gates in `stages.toml` (`examples/stages.example.toml` is a starting file).
-
 | Read | For |
 |---|---|
 | [USING.md](USING.md) | Using board-design-generator for a board: a session's first steps, the skills, where to make a change |
