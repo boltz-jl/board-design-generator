@@ -4,6 +4,13 @@ Newest first. One entry per merged PR (or per change that reached main another w
 
 Entries marked `backfilled` were generated on 2026-12-12 from the merged PRs and direct pushes since 2026-12-01 (title and first sentence of the PR description); their significance was not classified.
 
+## 2026-12-31 · routine · readme-stages · #27
+- What: README lists the ten stages (0 requirements to 9 bring-up) with what each produces and its gate in short, under "The stage-gate loop", linking FRAMEWORK.md "Stages and gates" for the full gate list.
+- Why: owner's request 2026-12-31: the README said "ten stages" without naming them.
+- Read first: README.md ("The stage-gate loop")
+- Affects units: no
+- By: boltz-jl with Claude Code
+
 ## 2026-12-30 · notable · readme-b100-lessons-diagram · #25
 - What: README: a stage-gate loop diagram (Mermaid) under "How it fits together"; two Known-limits bullets: placement depends on the later stages and on review (its only scripted gate is courtyard overlap), and B-100 (fpga-14layer-reference) named as the densest public evidence of the process; a new section "Lessons from real boards" listing the tools and checks that came from B-100 (fab_stock and fab_report, stackup_check, fill-order stability, board-hash binding of reports, tidy guards, route_audit round-end join, fab_ready part-number fix). The #24 entry's By line and its project name in text corrected.
 - Why: first-time visitors need the process in one picture, an honest statement of what placement does and does not check, and the link between the framework's tools and the board that prompted them.
