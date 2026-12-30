@@ -1,0 +1,11 @@
+(export (version "E")
+  (components
+    (comp (ref "C1") (value "100nF") (footprint "Capacitor_SMD:C_0402_1005Metric")
+      (fields (field (name "MPN") "PART-C1"))
+      (property (name "dnp")))
+    (comp (ref "C2") (value "100nF") (footprint "Capacitor_SMD:C_0402_1005Metric")
+      (property (name "MPN") (value "PART-C1")))
+    (comp (ref "R1") (value "100") (footprint "Resistor_SMD:R_0402_1005Metric")
+      (property (name "MPN") (value "PART-R100"))))
+  (nets
+    (net (code "1") (name "A") (node (ref "C1") (pin "1")) (node (ref "C2") (pin "1")) (node (ref "R1") (pin "1")))))

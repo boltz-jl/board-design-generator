@@ -1,0 +1,5 @@
+id = "jlc-comment-carries-mpn"
+origin = "CHANGES.md 2026-12-12 #4 (JLC Comment column carries the part number); tools/fab_outputs.py comment at the jlc BOM writer"
+description = "JLC matches the Comment column, not MPN: bare values (100nF, 1.5k) matched 01005 parts to 0402 pads and 1.5k to 21.5k. fab_outputs must write the MPN there."
+run = "python -I check.py"
+expect_exit = 0

@@ -1,0 +1,9 @@
+{"layers": ["F.Cu", "B.Cu"],
+ "footprints": [
+  {"ref": "U1", "value": "X", "fpid": "Lib:X", "pads": [{"num": "1", "net": "SIG", "x": 0, "y": 0, "w": 0.5, "h": 0.5}]},
+  {"ref": "U2", "value": "X", "fpid": "Lib:X", "pads": [{"num": "1", "net": "SIG", "x": 3, "y": 0, "w": 0.5, "h": 0.5}]}
+ ],
+ "tracks": [
+  {"net": "SIG", "layer": "F.Cu", "start": [0.35, 0], "end": [3, 0], "width": 0.25},
+  {"net": "LOOSE", "layer": "F.Cu", "start": [0, 2], "end": [2, 2], "width": 0.25}
+ ]}

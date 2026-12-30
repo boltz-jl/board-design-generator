@@ -1,0 +1,30 @@
+name: Feature request
+description: A new check, tool, rule, skill or capability.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How board-design-generator could solve it. Name existing tools in tools/ or lessons in knowledge/ it would build on.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Where you saw the need (a failure, a review finding), stated generically.
+  - type: checkboxes
+    id: generic
+    attributes:
+      label: Scope
+      options:
+        - label: This is generic (not specific to one board or project).
+          required: true

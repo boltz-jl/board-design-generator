@@ -1,0 +1,5 @@
+{"nets": ["A"], "layers": ["F.Cu", "B.Cu"], "footprints": [
+  {"ref": "C1", "value": "100nF", "fpid": "Capacitor_SMD:C_0402_1005Metric", "x": 10, "y": 10, "fields": {"MPN": "PART-C1"}, "pads": [{"num": "1", "net": "A", "x": 9.5, "y": 10}, {"num": "2", "net": "", "x": 10.5, "y": 10}]},
+  {"ref": "C2", "value": "100nF", "fpid": "Capacitor_SMD:C_0402_1005Metric", "x": 12, "y": 10, "fields": {"MPN": "PART-C1"}, "pads": [{"num": "1", "net": "A", "x": 11.5, "y": 10}, {"num": "2", "net": "", "x": 12.5, "y": 10}]},
+  {"ref": "R1", "value": "10", "fpid": "Resistor_SMD:R_0402_1005Metric", "x": 14, "y": 10, "fields": {"MPN": "PART-R10"}, "pads": [{"num": "1", "net": "A", "x": 13.5, "y": 10}, {"num": "2", "net": "", "x": 14.5, "y": 10}]}
+ ]}

@@ -1,0 +1,6 @@
+id = "tidy-routes-clearance-below-board"
+origin = "CHANGES.md 2026-12-12 #7 (tidy_routes.py warns when --cl or --hole-cl is below the board's own minimum); knowledge/routing_practice.md (tidy-up clearances)"
+description = "tidy_routes' defaults suit a 0.10 mm board; run on a board with a 0.20 mm minimum it moved copper that then failed DRC. It must warn before it edits (the stand-in pcbnew stops the run right after the warning)."
+run = "python -I ../../lib/run_tool.py ../../../tools/tidy_routes.py board.kicad_pcb out.kicad_pcb --cl 0.12 --hole-cl 0.25"
+expect_exit = 0
+expect_violations = ["WARNING: --cl 0.120 mm is below the board's own minimum 0.200 mm", "STOPPED at GetNetsByName"]

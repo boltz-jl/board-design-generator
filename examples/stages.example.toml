@@ -1,0 +1,290 @@
+# Stage gates for a design: copy to the design root as stages.toml and adapt the commands.
+# Run: python <bdgen>/tools/stage_gate.py status --design . [--quick] [--md docs/stage_status.md]
+#  or: python <bdgen>/tools/bdgen_harness.py run --all --resume   (checkpoint, brief, repair: FRAMEWORK.md)
+# {bdgen} is replaced by the framework root. A gate passes on exit code 0, or (signoff) when the file exists
+# and contains the text. See FRAMEWORK.md "Stages and gates" and "The harness runtime".
+# {violations} is a file the gate may write its findings to; `adapter` says how to read them (bdgen-rules,
+# bdgen-fab-ready, bdgen-drc, bdgen-route-metrics; bdgen/harness_adapter.py). {kicad_py} is KiCad's Python:
+# set HARNESS_VAR_KICAD_PY=<KiCad>/bin/python.exe (or --var kicad_py=... with bdgen_harness.py).
+
+[design]
+name = "example-board"
+
+# 0 requirements
+[[gate]]
+stage = "requirements"
+name = "requirements agreed"
+signoff = "docs/requirements.md"
+contains = "Status: agreed"
+
+# interfaces consistent across units: system ICD against every unit's pin tables (knowledge/system_engineering.md)
+[[gate]]
+stage = "requirements"
+name = "interfaces consistent across units"
+run = "python -I {bdgen}/tools/icd_check.py icd_check.toml --quiet"
+
+# 1 part selection: every BOM part number has a register row
+[[gate]]
+stage = "part-selection"
+name = "register covers the BOM"
+run = "python -I {bdgen}/tools/part_register.py init hw/placement/parts.csv hw/datasheets/register.csv"
+
+# 2 part intake: every non-passive footprint compared with its datasheet
+[[gate]]
+stage = "part-intake"
+name = "datasheet register gate"
+run = "python -I {bdgen}/tools/part_register.py gate hw/datasheets/register.csv"
+
+# 3 schematic
+[[gate]]
+stage = "schematic"
+name = "ERC"
+run = "kicad-cli sch erc --exit-code-violations -o out/erc.rpt hw/sch/board.kicad_sch"
+heavy = true
+
+[[gate]]
+stage = "schematic"
+name = "interfaces consistent across units (after schematic changes)"
+run = "python -I {bdgen}/tools/icd_check.py icd_check.toml --quiet"
+
+[[gate]]
+stage = "schematic"
+name = "pad coverage"
+run = "python -I {bdgen}/tools/pad_coverage.py hw/sch/board.net --lib <kicad>/share/kicad/footprints --lib hw/lib --allow hw/datasheets/pad_coverage_allow.txt"
+
+# readability: a person looks at every rendered page (knowledge/schematic_generation.md) and records it
+[[gate]]
+stage = "schematic"
+name = "schematic readable (rendered pages reviewed)"
+signoff = "docs/schematic_review.md"
+contains = "Result: pass, readable"
+
+# 4 analysis: the design's own budget / threshold checkers
+[[gate]]
+stage = "analysis"
+name = "power budget within limits"
+run = "python -I tools/power_budget.py --check"
+
+# knowledge/analysis_checklist.md items 1-4 (pre-layout). Replace a signoff with a checker command where one exists.
+[[gate]]
+stage = "analysis"
+name = "1 thermal budget"
+signoff = "docs/analysis/thermal.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "analysis"
+name = "2 regulator loop stability"
+signoff = "docs/analysis/stability.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "analysis"
+name = "3 power-up sequence, inrush and protection trips"
+signoff = "docs/analysis/sequencing_inrush.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "analysis"
+name = "4 worst-case circuit analysis"
+signoff = "docs/analysis/wcca.md"
+contains = "Result: pass"
+
+# knowledge/analysis_checklist.md items 17-19 (power-down, reset coverage, supervisor firmware)
+[[gate]]
+stage = "analysis"
+name = "17 power-down sequencing on every path"
+signoff = "docs/analysis/sequencing_inrush.md"
+contains = "Result: pass, power-down"
+
+[[gate]]
+stage = "analysis"
+name = "18 reset and brown-out coverage"
+signoff = "docs/analysis/wcca.md"
+contains = "Result: pass, reset coverage"
+
+[[gate]]
+stage = "analysis"
+name = "19 supervisor firmware fault-injection tests"
+run = "make -C sw/tests test"
+
+# knowledge/analysis_checklist.md items 20-25 and the stage-4 first pass of 9, 11, 13, 14
+[[gate]]
+stage = "analysis"
+name = "20 fast overcurrent trip response"
+signoff = "docs/analysis/environment_emc.md"
+contains = "Result: pass, trip response"
+
+[[gate]]
+stage = "analysis"
+name = "21 pre-layout signal and power integrity, routing rules"
+signoff = "docs/analysis/si_pi_prelayout.md"
+contains = "Result: pass, pre-layout SI/PI"
+
+[[gate]]
+stage = "analysis"
+name = "22 EMC plan"
+signoff = "docs/analysis/environment_emc.md"
+contains = "Result: pass, EMC plan"
+
+[[gate]]
+stage = "analysis"
+name = "9, 14, 23 derating, FMECA and reliability estimate (first pass)"
+signoff = "docs/analysis/reliability.md"
+contains = "Result: pass, first pass"
+
+[[gate]]
+stage = "analysis"
+name = "11, 24 vibration, shock and mass (first pass)"
+signoff = "docs/analysis/structural.md"
+contains = "Result: pass, first pass"
+
+[[gate]]
+stage = "analysis"
+name = "13 environmental effects per part (first pass)"
+signoff = "docs/analysis/environment_emc.md"
+contains = "Result: pass, environment first pass"
+
+[[gate]]
+stage = "analysis"
+name = "25 design document, every discipline covered"
+signoff = "docs/design/design_document.md"
+contains = "Analysis coverage: complete"
+
+# 5 placement
+[[gate]]
+stage = "placement"
+name = "courtyards and heights"
+run = "python -I tools/placement_check.py hw/board.kicad_pcb"
+heavy = true
+
+# ---- a join point after placement (knowledge/agent_teams.md "Join points"). Join points need the [[stage]] form: once
+# a file has one [[stage]] table, every stage is declared, with depends_on. The point is the stage key; its depends_on
+# are the stages (or agents) it joins, and the next stages depend on it, so nothing passes the point before the join.
+# Agents record change sets with `agent_join.py record join-placement AGENT --work COPY --files ...` / `--done`;
+# stages run by parallel_stages.py that feed the point are recorded for them. The contract: examples/contract.example.toml.
+#
+# [[stage]]
+# key = "placement"
+# outputs = ["hw/board.kicad_pcb"]
+#
+# [[stage]]
+# key = "join-placement"
+# depends_on = ["placement"]
+# inputs = ["contract.toml", "hw/layout.yaml", ".harness/changes/join-placement/*.json"]
+# outputs = ["hw/board.kicad_pcb", "hw/board.kicad_pro", "hw/bom.csv"]
+#
+# [[gate]]
+# stage = "join-placement"
+# name = "agents joined, contract kept"
+# run = "python -I {bdgen}/tools/agent_join.py join {stage} --need board-layout-engineer,power-thermal-reviewer --contract contract.toml --apply --violations {violations}"
+# adapter = "harness"
+#
+# [[stage]]
+# key = "routing"
+# depends_on = ["join-placement"]
+
+# 6 routing
+[[gate]]
+stage = "routing"
+name = "DRC clean, 0 unconnected, board matches schematic"
+run = "python -I {bdgen}/tools/drc_gate.py hw/board.kicad_pcb --refill --parity --severity warning --json {violations}"
+adapter = "bdgen-drc"
+heavy = true
+timeout = 1800
+
+# 0 jogs, odd angles, acute and unmitred corners (board-layout skill)
+[[gate]]
+stage = "routing"
+name = "route style metrics at 0"
+run = "\"{kicad_py}\" -X utf8 {bdgen}/tools/route_metrics.py hw/board.kicad_pcb --json {violations} --fail"
+adapter = "bdgen-route-metrics"
+heavy = true
+
+# 7 post-layout simulation
+[[gate]]
+stage = "post-layout"
+name = "SI and PDN reports pass"
+signoff = "sim/summary.md"
+contains = "Result: pass"
+
+# knowledge/analysis_checklist.md items 1 and 5-8 (post-layout)
+[[gate]]
+stage = "post-layout"
+name = "1 thermal on the board"
+signoff = "sim/thermal/report.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "post-layout"
+name = "5 return paths"
+signoff = "sim/return_path/report.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "post-layout"
+name = "6 copper and via current (IPC-2152)"
+signoff = "sim/current/report.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "post-layout"
+name = "7 crosstalk"
+signoff = "sim/crosstalk/report.md"
+contains = "Result: pass"
+
+[[gate]]
+stage = "post-layout"
+name = "8 DFM and DFA against the chosen fab"
+signoff = "docs/release/dfm.md"
+contains = "Result: pass"
+
+# 8 release. --netlist: export it from the schematic just before, so it is not an old one:
+# kicad-cli sch export netlist -o hw/board.net hw/board.kicad_sch
+[[gate]]
+stage = "release"
+name = "fab package ready"
+run = "\"{kicad_py}\" -X utf8 {bdgen}/tools/fab_ready.py hw/board.kicad_pcb --netlist hw/board.net --outputs out/fab/board-jlc --json {violations}"
+adapter = "bdgen-fab-ready"
+heavy = true
+
+# knowledge/analysis_checklist.md items 9-16: the signoff lists each item as "Result: pass" or "not applicable: reason"
+[[gate]]
+stage = "release"
+name = "9-16 qualification analyses"
+signoff = "docs/analysis/qualification.md"
+contains = "Items 9-16: closed"
+
+# 9 bring-up
+[[gate]]
+stage = "bring-up"
+name = "test plan results"
+signoff = "verification/test_results.md"
+contains = "All tests: pass"
+
+# ---- mechanical fixers for the repair loop: python <bdgen>/tools/bdgen_harness.py repair routing
+# The board fixers are registered in bdgen/fixers.py (`python <bdgen>/tools/harness_fixers.py list`): each names the
+# violation ids it fixes, its confidence and the kinds of change it may make. One [[fixer]] runs them all: every run
+# works on a copy, is refused if it touches a locked item or makes a change outside its scope, or if KiCad's DRC
+# shows any count higher than before (unconnected, errors, warnings, any violation type), and keeps the old board.
+# A fixer at or above --min-confidence (0.7) is applied (mode auto); one below it only writes a proposal to
+# .harness/proposals/<id>/ for `bdgen_harness.py fixers approve <id>` (mode propose). Demote a fixer for this design,
+# or give its tool the fab's clearances, in .harness/fixers.toml:
+#   [fixer.tidy-routes]
+#   mode = "propose"                       # or "off"; auto is earned (harness_fixers.py promote), not set here
+#   [fixer.angle-fix]
+#   args = ["--cl", "0.165", "--pad-cl", "0.21"]
+# {kicad_py}: set HARNESS_VAR_KICAD_PY. kicad-cli is found from KICAD_CLI, PATH or beside {kicad_py}.
+# stage_gate.py ignores these tables.
+[[fixer]]
+action = "bdgen-fix"
+run = "python -I {bdgen}/tools/harness_fixers.py run {fixer} {board} --mode {mode} --opts {opts} --py \"{kicad_py}\""
+timeout = 3600
+
+# fab outputs missing or older than the board (bdgen-fab-ready). With the vendor's part map when the design keeps
+# one. The adapter passes this fix on as non-mechanical for now (harness 0.1 matches touches file by file, and the
+# package's file names depend on the board: OPEN BDG-O-009), so repair lists it and a person runs it.
+[[fixer]]
+action = "fab-outputs"
+run = "\"{kicad_py}\" -X utf8 {bdgen}/tools/fab_outputs.py {board} out/fab --vendor jlc --part-map hw/fab/jlc_part_map.csv"
+timeout = 900

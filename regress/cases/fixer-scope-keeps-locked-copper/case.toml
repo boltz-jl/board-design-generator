@@ -1,0 +1,5 @@
+id = "fixer-scope-keeps-locked-copper"
+origin = "knowledge/routing_practice.md (a tidy snap pass moved and removed 8 locked segments of a copied cell on a private board, 2026-12-12: check the locked census after every clean-up step)"
+description = "Every registered fixer runs under bdgen/fixers.py's scope check: a result that moves a locked track, or makes a change of a kind the fixer may not make, is refused and the board is left byte for byte as it was, even when the DRC counts fall."
+run = "python -I check.py"
+expect_exit = 0

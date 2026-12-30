@@ -1,0 +1,6 @@
+id = "rule-fix-hint-to-harness-fix"
+origin = "knowledge/routing_flow.md (an unfilled imported board: hole-clearance errors fell to 2 after fill_zones); bdgen/rules/provenance.py BoardPlanes (DECISIONS D-045)"
+description = "A zone with no fill is not a plane. The rule engine's fill_zones hint must reach the harness repair loop as a mechanical fix on that board only; hints that need judgement must not."
+run = "python -I check.py {violations}"
+expect_exit = 1
+expect_violations = ["prov.board_planes", "power.decoupling"]

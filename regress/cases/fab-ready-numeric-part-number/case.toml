@@ -1,0 +1,5 @@
+id = "fab-ready-numeric-part-number"
+origin = "CHANGES.md 2026-12-14 #15 (fab-ready-numeric-pn); tools/fab_ready.py VALUE_LIKE (at most 5 digits)"
+description = "fab_ready took the Wurth SMT nut 9774025243R for a value like 4700R and failed the parts check; value-like entries must still fail."
+run = "python -I check.py"
+expect_exit = 0

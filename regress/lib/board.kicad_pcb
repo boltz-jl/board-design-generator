@@ -1,0 +1,13 @@
+(kicad_pcb (version 20241229) (generator "regress")
+	(general
+		(thickness 1.6)
+	)
+	(setup
+		(stackup
+			(layer "F.Cu" (type "copper") (thickness 0.035))
+			(layer "dielectric 1" (type "core") (thickness 1.51) (material "FR4") (epsilon_r 4.5))
+			(layer "B.Cu" (type "copper") (thickness 0.035))
+			(copper_finish "ENIG")
+		)
+	)
+)

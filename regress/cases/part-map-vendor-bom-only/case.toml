@@ -1,0 +1,5 @@
+id = "part-map-vendor-bom-only"
+origin = "CHANGES.md 2026-12-12 #4 (fab_outputs --part-map for vendor-only substitutes); .claude/skills/fab-release/SKILL.md (--part-map)"
+description = "A vendor-only substitute replaces the design's part in that vendor's BOM only, is listed in FAB_NOTES, and a map with a reference not on the board is refused."
+run = "python -I check.py"
+expect_exit = 0

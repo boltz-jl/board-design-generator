@@ -1,0 +1,121 @@
+{
+ "cleaned": {
+  "changes": 4813,
+  "drc": {
+   "errors": 71,
+   "types": {
+    "annular_width": 36,
+    "copper_edge_clearance": 18,
+    "drill_out_of_range": 17,
+    "isolated_copper": 43,
+    "lib_footprint_issues": 2,
+    "lib_footprint_mismatch": 70,
+    "silk_edge_clearance": 1,
+    "silk_over_copper": 199,
+    "silk_overlap": 199,
+    "track_dangling": 2
+   },
+   "unconnected": 379,
+   "warnings": 516
+  },
+  "drc_after_fixer": {},
+  "drc_before": {
+   "errors": 71,
+   "types": {
+    "annular_width": 36,
+    "copper_edge_clearance": 18,
+    "drill_out_of_range": 17,
+    "isolated_copper": 43,
+    "lib_footprint_issues": 2,
+    "lib_footprint_mismatch": 70,
+    "silk_edge_clearance": 1,
+    "silk_over_copper": 199,
+    "silk_overlap": 199,
+    "track_dangling": 2
+   },
+   "unconnected": 379,
+   "warnings": 516
+  },
+  "fixer": "tidy-routes",
+  "outcome": "refused",
+  "pipeline": [
+   "0 input open/errors 379 71 | {'odd angle': 156, 'short pad/via exit': 289, 'jog': 228, 'mitre leg': 125, 'right-angle corner': 2112, 'acute corner': 33} unlocked tracks 3693 vias 2269",
+   "1 tidy_routes open/errors 379 71 | {'odd angle': 112, 'jog': 287, 'short pad/via exit': 344, 'mitre leg': 336, 'right-angle corner': 1377, 'acute corner': 25} unlocked tracks 4230 vias 2269"
+  ],
+  "png_bytes": 237779,
+  "reason": "250 change(s) outside the scope or on locked items",
+  "rounds": 0
+ },
+ "cleanup_seconds": 389.2,
+ "design": "example_board (FCVG784)",
+ "generated": "2026-12-30",
+ "kicad": "10.0.6",
+ "placed": {
+  "board_mm": "102 x 99",
+  "hpwl_mm": 11938.3,
+  "layout_rule_errors": 2,
+  "layout_rule_errors_by_rule": {
+   "layout.block_region": 0,
+   "layout.declared_features_disjoint": 1,
+   "layout.domain_separation": 0,
+   "layout.orientation_consistency": 0,
+   "layout.proximity": 1
+  },
+  "outside_mm2": 0.0,
+  "overlap_mm2": 0.0,
+  "parts": 470,
+  "png_bytes": 122668,
+  "seconds": 177.02
+ },
+ "routed": {
+  "completion": 0.6053,
+  "drc": {
+   "errors": 71,
+   "types": {
+    "annular_width": 36,
+    "copper_edge_clearance": 18,
+    "drill_out_of_range": 17,
+    "isolated_copper": 43,
+    "lib_footprint_issues": 2,
+    "lib_footprint_mismatch": 70,
+    "silk_edge_clearance": 1,
+    "silk_over_copper": 199,
+    "silk_overlap": 199,
+    "track_dangling": 2
+   },
+   "unconnected": 379,
+   "warnings": 516
+  },
+  "gate_remaining": 0,
+  "layers_drawn": [
+   "F.Cu",
+   "In2.Cu",
+   "In7.Cu",
+   "B.Cu"
+  ],
+  "max_skew_mm": 0.0003,
+  "pairs_coupled": 6,
+  "pairs_declared": 40,
+  "pairs_routed": 13,
+  "png_bytes": 199359,
+  "routed_nets": 230,
+  "seconds": 1416.4,
+  "segments": 3700,
+  "unrouted_nets": 150,
+  "vias": 2406
+ },
+ "schematic": {
+  "erc": {
+   "errors": 0,
+   "sheets": 46,
+   "warnings": 429
+  },
+  "nets": 396,
+  "page": 10,
+  "parts": 470,
+  "png_bytes": 37008,
+  "rule_errors": 0
+ },
+ "seed": 7,
+ "stages_1_3_seconds": 1679.8
+}
