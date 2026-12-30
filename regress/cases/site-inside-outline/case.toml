@@ -1,0 +1,5 @@
+id = "site-inside-outline"
+origin = "a private design, 2026-12-29: fit_part.py offered a site wholly inside an edge notch, and stitch_pads.py placed a via 0.23 mm from the board edge"
+description = "A site must lie inside the board outline (notches and cut-outs count) and keep the edge clearance. fit_part only tested pads against the edge lines, which a part wholly inside a notch never touches; stitch_pads tested no edge at all. Both now use _boardgeo.on_board / inside_rings on GetBoardPolygonOutlines."
+run = "python -I check.py"
+expect_exit = 0

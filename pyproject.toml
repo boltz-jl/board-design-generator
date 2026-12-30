@@ -1,0 +1,44 @@
+[project]
+name = "bdgen"
+version = "0.1.0"
+description = "Agent-operable board design framework: a generator (spec to KiCad schematic, placement and routing), a process (stage gates, skills, repair harness) and clean-up and checks (guarded fixers, rules with fix hints, headless KiCad ERC and DRC)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "boltz-jl" }]
+keywords = ["pcb", "kicad", "eda", "electronics", "board design", "ai agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+dependencies = ["pyyaml>=6.0", "numpy>=1.24"]
+
+[project.optional-dependencies]
+layout = ["shapely>=2.0"]
+test = ["pytest>=7", "shapely>=2.0", "pypdf>=4"]
+
+[project.urls]
+Homepage = "https://github.com/boltz-jl/board-design-generator"
+Documentation = "https://github.com/boltz-jl/board-design-generator/blob/main/USING.md"
+Changelog = "https://github.com/boltz-jl/board-design-generator/blob/main/CHANGES.md"
+Issues = "https://github.com/boltz-jl/board-design-generator/issues"
+
+[project.scripts]
+bdgen = "bdgen.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["bdgen*", "harness*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.yml", "*.json", "*.csv", "*.toml", "*.kicad_sym", "*.kicad_mod", "*.lib"]

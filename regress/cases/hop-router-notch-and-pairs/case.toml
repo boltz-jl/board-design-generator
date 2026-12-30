@@ -1,0 +1,5 @@
+id = "hop-router-notch-and-pairs"
+origin = "knowledge/routing_completion.md (Board edge and cut-outs: cut-outs inside the outline are board edge too; Do not detect differential pairs by name suffix)"
+description = "hop_router.py must treat everything outside the board outline as forbidden, notches included (a router that kept only to the outer box put copper too near a cut-out), and must call a net a pair half only when its partner exists (an active-low _N net is a single-ended signal)."
+run = "python -I check.py"
+expect_exit = 0

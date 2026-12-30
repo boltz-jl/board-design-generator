@@ -1,0 +1,5 @@
+id = "sync-netlist-value-and-dnp"
+origin = "a private instrument, 2026-12-29: every layout gate green with a do-not-populate part unmarked on the board, and with wrong values planted in a copy of it"
+description = "sync_netlist.py carried nets and footprints of a changed netlist onto the board, but left the old value and do-not-populate mark on every part already there."
+run = "python -I check.py"
+expect_exit = 0

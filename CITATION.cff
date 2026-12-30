@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use board-design-generator in your work, please cite it as below."
+title: "board-design-generator: an agent-operable board design framework"
+type: software
+authors:
+  - alias: boltz-jl
+license: MIT
+repository-code: "https://github.com/boltz-jl/board-design-generator"
+version: 0.1.0
+date-released: 2026-12-29
+keywords:
+  - PCB design
+  - KiCad
+  - electronic design automation
+  - AI agents

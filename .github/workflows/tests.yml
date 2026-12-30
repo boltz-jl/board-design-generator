@@ -1,0 +1,70 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    name: test (python ${{ matrix.python }}, KiCad ${{ matrix.kicad }})
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.12", kicad: "10.0", experimental: false }
+          - { python: "3.11", kicad: "10.0", experimental: false }
+          - { python: "3.12", kicad: "9.0", experimental: true }    # known gaps on KiCad 9: see CHANGES.md
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install KiCad ${{ matrix.kicad }} (kicad-cli, symbol and footprint libraries, pcbnew)
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-${{ matrix.kicad }}-releases
+          # The distribution's own KiCad can outrank the PPA's: pin the PPA, then check the major version.
+          printf 'Package: *\nPin: release o=LP-PPA-kicad-kicad-${{ matrix.kicad }}-releases\nPin-Priority: 1001\n' | sudo tee /etc/apt/preferences.d/kicad-ppa
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends kicad kicad-symbols kicad-footprints
+          kicad-cli version
+          want="${{ matrix.kicad }}"; got="$(kicad-cli version)"; [ "${got%%.*}" = "${want%%.*}" ] || { echo "wrong KiCad: $got, wanted $want"; exit 1; }
+          # A fresh install has no user library tables, so ERC reports every library symbol; give it KiCad's defaults.
+          mkdir -p ~/.config/kicad/${{ matrix.kicad }}
+          cp /usr/share/kicad/template/sym-lib-table /usr/share/kicad/template/fp-lib-table ~/.config/kicad/${{ matrix.kicad }}/
+          echo "KICAD_PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
+      - name: Install
+        run: pip install -e ".[test]"
+      - name: Repository checks (CHANGES entry, doc headers)
+        if: github.event_name == 'pull_request'
+        run: python tools/repo_check.py --base origin/${{ github.base_ref }}
+      - name: Tests (LTspice-dependent tests skip)
+        run: python -m pytest tests -q -p no:cacheprovider
+      - name: On failure, show why KiCad rejects generated boards
+        if: failure()
+        run: |
+          kicad-cli version
+          for f in $(find out -name '*.kicad_pcb' 2>/dev/null | head -20); do
+            /usr/bin/python3 - "$f" <<'PY' || true
+          import sys, pcbnew
+          try:
+              b = pcbnew.LoadBoard(sys.argv[1])
+              print("ok  ", sys.argv[1]) if b else print("None", sys.argv[1])
+          except Exception as e:
+              print("FAIL", sys.argv[1], "->", str(e)[:600])
+          PY
+          done

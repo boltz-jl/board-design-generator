@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/boltz-jl/board-design-generator/security/advisories/new
+    about: Please don't open a public issue for vulnerabilities (SECURITY.md).
+  - name: How to use board-design-generator
+    url: https://github.com/boltz-jl/board-design-generator/blob/main/USING.md
+    about: Start here for using board-design-generator on a board.

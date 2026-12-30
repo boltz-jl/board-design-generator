@@ -1,0 +1,12 @@
+{"layers": ["F.Cu", "B.Cu"],
+ "footprints": [
+  {"ref": "H1", "value": "M2 nut", "fpid": "Bdgen:SMT_Nut_M2", "x": 5, "y": 5,
+   "fields": {"MPN": "9774025243R", "Manufacturer": "Wurth"},
+   "pads": [{"num": "1", "net": "GND", "x": 5, "y": 5, "w": 3, "h": 3}]},
+  {"ref": "R1", "value": "4.7k", "fpid": "Resistor_SMD:R_0402_1005Metric", "x": 14, "y": 10,
+   "fields": {"MPN": "4700R"},
+   "pads": [{"num": "1", "net": "EN", "x": 13.5, "y": 10}, {"num": "2", "net": "GND", "x": 14.5, "y": 10}]},
+  {"ref": "C1", "value": "100nF", "fpid": "Capacitor_SMD:C_0402_1005Metric", "x": 10, "y": 10,
+   "fields": {"MPN": "10uF"},
+   "pads": [{"num": "1", "net": "+3V3", "x": 9.5, "y": 10}, {"num": "2", "net": "GND", "x": 10.5, "y": 10}]}
+ ]}

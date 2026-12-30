@@ -1,0 +1,7 @@
+id = "example-carrier-stackup-symmetric"
+origin = "CHANGES.md 2026-12-16 #16 (the symmetry check finds the example carrier unbalanced); OPEN.md BDG-O-003"
+description = "The example carrier's 8-layer stack-up should be symmetric; today its dielectrics below L2/L6 and L3/L5 are 0.2 against 0.1 mm."
+run = "python -I check.py"
+expect_exit = 0
+status = "expected-fail"
+reason = "known finding BDG-O-003: the example's dielectrics are not rebalanced yet. When they are, this case reports unexpected-pass: set status = active and drop the exception in tests/test_bdgen.py."

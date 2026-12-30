@@ -1,0 +1,5 @@
+id = "route-audit-round-end"
+origin = "CHANGES.md 2026-12-14 #14 (route_audit dangling-end test by round end); knowledge/routing_practice.md (route_audit.py bullet); knowledge/kicad_python.md (KiCad joins overlapping round ends)"
+description = "route_audit tested only a track end's centre point, so ends overlapping their pad by the track width counted as dangling (64 against 4 on a 14-layer board)."
+run = "python -I check.py"
+expect_exit = 0

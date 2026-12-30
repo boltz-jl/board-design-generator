@@ -1,0 +1,12 @@
+{"layers": ["F.Cu", "B.Cu"],
+ "footprints": [
+  {"ref": "C1", "value": "100nF", "fpid": "Capacitor_SMD:C_0402_1005Metric", "x": 10, "y": 10,
+   "fields": {"MPN": "GRM155R71C104KA88D", "Manufacturer": "Murata", "LCSC": "C307331"},
+   "pads": [{"num": "1", "net": "+3V3", "x": 9.5, "y": 10}, {"num": "2", "net": "GND", "x": 10.5, "y": 10}]},
+  {"ref": "C2", "value": "100nF", "fpid": "Capacitor_SMD:C_0402_1005Metric", "x": 12, "y": 10,
+   "fields": {"MPN": "GRM155R71C104KA88D", "Manufacturer": "Murata", "LCSC": "C307331"},
+   "pads": [{"num": "1", "net": "+3V3", "x": 11.5, "y": 10}, {"num": "2", "net": "GND", "x": 12.5, "y": 10}]},
+  {"ref": "R1", "value": "1.5k", "fpid": "Resistor_SMD:R_0402_1005Metric", "x": 14, "y": 10,
+   "fields": {"MPN": "RC0402FR-071K5L", "Manufacturer": "Yageo", "LCSC": "C137970"},
+   "pads": [{"num": "1", "net": "EN", "x": 13.5, "y": 10}, {"num": "2", "net": "GND", "x": 14.5, "y": 10}]}
+ ]}

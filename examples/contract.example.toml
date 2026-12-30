@@ -1,0 +1,56 @@
+# Design contract for tools/agent_join.py: copy to the design root as contract.toml and adapt.
+# At a join point every agent's change set is checked against this file and the layout requirements it names, never
+# against another agent's work. A change that breaks it is a join.contract.* violation; only the owner waives one
+# (agent_join.py waive --by --why), and the waiver holds for that exact change only.
+# Coordinates are those of the .kicad_pcb file, in mm. Unknown keys are an error.
+
+# Layout requirements (bdgen/layout/spec.py): board.outline_mm and board.layers are checked when an agent changes the
+# outline or the layer list; regions and edge_groups when it moves a part they name.
+layout = "hw/layout.yaml"
+
+# Parts that may not change at all (position, side, footprint, value, pad nets). Footprints and tracks locked in the
+# board file itself are held the same way, with or without this list.
+locked = ["J1", "H1", "H2", "H3", "H4"]
+
+# Nets whose copper may not change (fnmatch patterns).
+locked_nets = ["CLK_REF*"]
+
+# Copper layer list and stack-up fixed: any change to them is a violation.
+stackup_locked = true
+
+# When true, a part (or BOM line) not in [parts] may not be added, and one in it may not be removed.
+parts_closed = false
+
+# An edge group member must be closer to its edge than to any other; with this set, also within this distance of it.
+# edge_tolerance_mm = 5.0
+
+# No part origin inside the box; side = top, bottom or both; allow names parts that belong there.
+[[keepout]]
+name = "antenna clearance"
+box_mm = [80, 0, 100, 15]
+side = "both"
+allow = []
+
+# Minimum track width per class of nets (fnmatch patterns), checked on every net an agent re-routed.
+[net_class.power]
+nets = ["VIN", "+5V*", "+3V3*"]
+min_width_mm = 0.5
+
+# Pin assignments, including the interface connectors: REF.PAD = net.
+[pins]
+"J1.1" = "VIN"
+"J1.2" = "GND"
+
+# The part list: value or footprint where they are fixed; {} = must stay. Also checked on BOM lines (CSV with a
+# Ref/Designator column), field names matched to the column headers.
+[parts]
+U1 = {footprint = "Package_QFP:LQFP-48_7x7mm_P0.5mm"}
+R10 = {value = "10k"}
+
+# Limits on values in JSON, TOML or YAML files (.kicad_pro rules, analysis parameters): key path with "/", list
+# members by their "name". `file` narrows it to matching files.
+[[limit]]
+key = "board/design_settings/rules/min_clearance"
+file = "*.kicad_pro"
+min = 0.1
+why = "fab minimum"

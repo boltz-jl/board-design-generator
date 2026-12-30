@@ -1,0 +1,5 @@
+id = "visual-check-closes-pdf"
+origin = "a private instrument, 2026-12-29: visual_check.py plot stopped with WinError 32 on Windows"
+description = "The layer PDF was deleted while PyMuPDF still held it open; Windows refuses that. The document must be closed first."
+run = "python -I check.py"
+expect_exit = 0

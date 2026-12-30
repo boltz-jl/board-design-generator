@@ -1,0 +1,6 @@
+id = "stackup-unbalanced-copper"
+origin = "CHANGES.md 2026-12-16 #16 (stackup-symmetry); knowledge/power_design.md (copper weight mirrors about the centre)"
+description = "A 1 oz plane opposite a 0.5 oz signal layer passed every gate and was returned by the fab at quotation; stackup_check must exit 1 and name the pair."
+run = "python -I ../../../tools/stackup_check.py board.kicad_pcb"
+expect_exit = 1
+expect_violations = ["copper L3 35 um against L4 15 um"]

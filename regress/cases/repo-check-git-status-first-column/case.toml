@@ -1,0 +1,5 @@
+id = "repo-check-git-status-first-column"
+origin = "CHANGES.md 2026-12-12 #6 (the hygiene check's git status output was stripped, so the first uncommitted file was misread)"
+description = "With the porcelain output stripped, ' M CHANGES.md' became 'HANGES.md' and a branch with an uncommitted entry was told it had none."
+run = "python -I check.py"
+expect_exit = 0

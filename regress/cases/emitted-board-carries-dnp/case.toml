@@ -1,0 +1,5 @@
+id = "emitted-board-carries-dnp"
+origin = "a private instrument, 2026-12-29: every layout gate green with a do-not-populate part unmarked on the board, and with wrong values planted in a copy of it"
+description = "The board writer dropped the design's do-not-populate mark, so KiCad's placement file and fab_outputs.py listed the part."
+run = "python -I check.py"
+expect_exit = 0

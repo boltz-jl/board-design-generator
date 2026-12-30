@@ -1,0 +1,5 @@
+id = "verify-board-reads-parity"
+origin = "a private instrument, 2026-12-29: every layout gate green with a do-not-populate part unmarked on the board, and with wrong values planted in a copy of it"
+description = "KiCad reports a value or do-not-populate difference under schematic_parity at warning severity. verify_board read only the violations and the unconnected items, so it accepted the board."
+run = "python -I check.py"
+expect_exit = 0
