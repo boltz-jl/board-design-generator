@@ -24,14 +24,16 @@ and `vendor/SoC_PolarFire.lib`.
 | Host | Behaviour |
 |---|---|
 | **TI** `ti.com/lit/ds/symlink/<part>.pdf` | Reliable. Serves PDFs to plain `curl`. |
-| **Microchip** `microchip.com`, `ww1.microchip.com/downloads/aemDocuments/...` | **403 to all automated requests**, product pages included. |
+| **Microchip** `microchip.com`, `ww1.microchip.com/downloads/aemDocuments/...` | Product pages: **403 to automated requests**. `aemDocuments/.../DataSheets/...` PDFs: 403 in an earlier pass, but served to plain `curl` in a December 2026 pass; try once, then ask. |
 | **Microchip** `ww1.microchip.com/downloads/en/DeviceDoc/<DOC>.pdf` | Sometimes works where `aemDocuments` does not — the VSC8552 came through this way. Worth one attempt. |
 | **Analog Devices** `analog.com` | Times out on `curl`; `WebFetch` sometimes saves the PDF locally even while reporting failure — check the path in the error. |
 | **Farnell** `farnell.com/datasheets/<id>.pdf` | Reliable mirror. Got the LTC2387-18 after ADI failed. |
 | **RS** `docs.rs-online.com/...` | Reliable mirror. |
 | **Mouser** `mouser.com/datasheet/...` | Usually returns a 13,897-byte HTML error page. Check `file -b` before trusting a 200. Confirmed again on the ADP5074: HTTP 200, 13 897 bytes, `HTML document`. |
 | **SnapEDA / SnapMagic**, **ComponentSearchEngine**, **Ultra Librarian** | 403 or an account wall. **ECAD models are not automatable** — ask the human, or build the footprint from the package drawing. |
-| **TDK** `product.tdk.com`, **Samtec**, **Panasonic** `industrial.panasonic.com`, **Murata**, **Molex** | 403 or 404 to scripts in a 2026 pass over a full BOM. Ask the human early, with the exact document title and the product page URL; a person downloads these in seconds. |
+| **TDK** `product.tdk.com`, **Samtec**, **Panasonic** `industrial.panasonic.com`, **Murata**, **Molex** | 403 or 404 to scripts in a 2026 pass over a full BOM. Ask the human early, with the exact document title and the product page URL; a person downloads these in seconds. Exceptions: TDK's `tdk-electronics.tdk.com/inf/...` PDFs and Samtec's catalogue PDF did fetch with `curl` (December 2026); Samtec's per-part spec documents did not. |
+| **Served to plain `curl`** (December 2026 pass) | Coilcraft `coilcraft.com/en-us/files/datasheet/<series>`; Vishay `vishay.com/docs/<id>/`; SiTime `sitime.com/datasheet/<part>`; Yageo `.../component-documentation/download/specsheet/<pn>`; TTM `cdn.ttm.com`; MACOM `cdn.macom.com`; Harwin `content.harwin.com`. |
+| **Refused scripts** (December 2026 pass) | Qorvo `qorvo.com` (a hosting provider's bot checkpoint page instead of the PDF); Micron `micron.com`; Analog Devices again (see above). Check `file -b` on whatever came back: a checkpoint is an HTML page, not a PDF. |
 | **LCSC** `lcsc.com/datasheet/<C-number>.pdf` | Returns a 60-byte HTML title page, not the PDF. |
 | **JLCPCB** part pages | Server-rendered; the datasheet link is a signed object-store URL valid for 30 minutes. It may serve a vendor brochure or company overview rather than a datasheet (the same 16-page overview came back for two different part numbers). Check the document names the part and has a package drawing. |
 | **Digi-Key** `mm.digikey.com/Volume0/opasdata/...` | Mirror copies; usually the real datasheet, sometimes a brochure. |

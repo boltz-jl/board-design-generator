@@ -61,6 +61,14 @@ Each says what to do, why, and how sure it is (*measured*, *observed*, *referenc
   any one eFuse drops the shared net and the sequencer powers everything down. Design the firmware for that,
   or keep the switched rails out of the AND. *measured (test found it)*
 
+## Resonant drives
+
+- **Tune the frequency, not the capacitor.** A heater bridge into a series LC filter lost much of its worst-case power to
+  inductor and capacitor tolerance, and the first answer was a capacitor selected and soldered by hand for each
+  unit. With fixed parts and a drive frequency that the controller sweeps and sets to each unit's resonance, no part
+  is selected, and the worst case still meets the limit. Check the whole frequency range for EMC and for beats with other
+  clocks. *measured in simulation, a private design, 2026-12*
+
 ## Sequencing: check power-down as well as power-up
 
 - **Every memory and processor supply rule applies on the way down too**, and on every way down: the
@@ -124,3 +132,19 @@ Each says what to do, why, and how sure it is (*measured*, *observed*, *referenc
   rating does not mean less loss (dielectric thickness and construction differ between ratings). Use the curve of the
   exact part number from the maker's tool; if it is missing, take the worse of the neighbours or the analysis's
   fallback derating, and say which. *reference: maker's DC-bias curves, 2026-12*
+
+## The power model in bdgen: what it does not hold yet
+
+- **Negative rails: `power.rail_tree` now compares magnitudes when parent and child are both negative.** It
+  compared signed voltages, so a -8 V to -5 V LDO (legal: it drops towards zero) was an error, and a design had to
+  leave the -5 V rail without a parent and book its current on the -8 V rail by hand. Fixed with a test; a
+  negative LDO from a positive or 0 V parent is now an error too (a linear regulator cannot change the sign), so
+  give such a rail its real negative parent (the inverter or charge pump).
+  *measured, a private RF board, 2026-12*
+- **Inductors, ferrite beads and current-sense resistors carry no rating fields.** The library's selectors
+  report "Isat/Irms and DCR UNSPECIFIED" (inductors) and "rated current UNSPECIFIED" (beads), and a sense
+  resistor's pulse and continuous power are not modelled. Until the model has the fields (BDG-O-004), state the
+  ratings where a buyer reads them: the BOM line's purchasing specification (`Selection.spec`, "sourcing" line)
+  and the design's notes, for every power inductor (minimum Isat and Irms at the worst-case ripple peak), every
+  bead (DC current with margin) and every sense resistor (power at the trip current, pulse rating). *observed,
+  same*

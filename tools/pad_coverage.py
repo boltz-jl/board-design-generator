@@ -9,6 +9,9 @@ in the netlist, unconnected ones as "unconnected-(...)" nets, so a footprint pad
 there has no symbol pin at all: it is left floating on the board whatever the schematic shows. That is how a
 ground ball dropped from a pin table goes unnoticed (knowledge/part_verification.md).
 
+Use the kicad-cli netlist (bdgen.backends.kicad.export_netlist), not bdgen's own write_netlist: that one lists
+only connected pins, so every unconnected symbol pin shows up here as a pad without a pin.
+
 Reported per component:
   pads without a pin   numbered pads of the footprint with no symbol pin (unnamed pads and NPTH are ignored)
   pins without a pad   symbol pins whose number the footprint does not have (wrong footprint or pin table)

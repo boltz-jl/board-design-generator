@@ -109,8 +109,8 @@ class ProximityRule(Rule):
             d = _box_gap(lctx.keepout_box(pa), lctx.keepout_box(pb))
             if d > pr.max_mm:
                 yield self.err(
-                    "%s and %s are %.1f mm apart; declared maximum is %.1f mm"
-                    % (pr.a, pr.b, d, pr.max_mm), refs=(pr.a, pr.b),
+                    block_rule_tag("%s and %s are %.1f mm apart; declared maximum is %.1f mm"
+                                   % (pr.a, pr.b, d, pr.max_mm), pr.note), refs=(pr.a, pr.b),
                     fix={"action": "move_closer", "refs": [pr.a, pr.b],
                          "max_mm": pr.max_mm},
                     data={"actual_mm": round(d, 2), "max_mm": pr.max_mm,
@@ -201,7 +201,7 @@ class BetweenRule(Rule):
             return
         from bdgen.layout import cost as K
 
-        items = [(bt.ref, bt.a, bt.b, bt.bias)
+        items = [(bt.ref, bt.a, bt.b, bt.band())
                  for bt in getattr(cons, "between", ())]
         if not items:
             return
@@ -212,14 +212,17 @@ class BetweenRule(Rule):
             bt = limits.get((ref, a, b))
             if bt is None or d <= bt.max_mm:
                 continue
+            band = K.between_band(bt.band())
             yield self.err(
-                "%s should sit between %s and %s but is %.1f mm off that "
+                "%s should sit between %s and %s%s but is %.1f mm off that "
                 "line; declared maximum is %.1f mm"
-                % (ref, a, b, d, bt.max_mm), refs=(ref, a, b),
+                % (ref, a, b,
+                   (" within %.2f-%.2f of the path" % band)
+                   if bt.fraction else "", d, bt.max_mm), refs=(ref, a, b),
                 fix={"action": "move_between", "ref": ref, "a": a, "b": b,
                      "max_mm": bt.max_mm},
                 data={"offset_mm": round(d, 2), "max_mm": bt.max_mm,
-                      "note": bt.note})
+                      "band": list(band), "note": bt.note})
 
 
 class RegionContainment(Rule):
@@ -236,7 +239,9 @@ class RegionContainment(Rule):
         for reg in getattr(cons, "regions", ()):
             rx0, ry0, rx1, ry1 = reg.box(layout.board)
             rbox = Box(rx0, ry0, rx1, ry1)
-            for ref in reg.refs:
+            members = (cons.region_members(reg)
+                       if hasattr(cons, "region_members") else reg.refs)
+            for ref in members:
                 p = layout.placements.get(ref)
                 if p is None:
                     continue
@@ -1222,6 +1227,8 @@ class DeclaredFeaturesDisjoint(Rule):
         areas = []
         if cons is not None and board is not None:
             for reg in getattr(cons, "regions", ()) or ():
+                if not getattr(reg, "pack", True):
+                    continue    # functional region or height limit: may overlap anything
                 x0, y0, x1, y1 = reg.box(board)
                 areas.append(("region %r" % reg.name, Box(x0, y0, x1, y1)))
         if mech is not None:
@@ -1308,6 +1315,231 @@ class CalibrationStale(Rule):
                       "current": now})
 
 
+def _routability_rules(ctx, layout):
+    """The routability estimate's :class:`~bdgen.layout.routability.Rules`
+    for a rule context: ``routability_rules`` when given, else the stackup's
+    signal layers with the design's ``ESCAPE`` geometry, then the spec's own
+    ``routability.rules``."""
+    from bdgen.layout import routability as RA
+    rules = ctx.get("routability_rules")
+    if rules is not None:
+        return rules
+    cons = ctx.get("constraints")
+    sec = dict(getattr(cons, "routability", {}) or {})
+    rk = dict(sec.get("rules", {}) or {})
+    for k in ("p_layer_change", "short_mm"):
+        if k in sec:
+            rk[k] = sec[k]
+    if getattr(layout.board, "via_in_pad", False):
+        rk.setdefault("via_in_pad", True)
+    stack = ctx.get("stackup")
+    # geometry: the design's ESCAPE, then the spec's own rules
+    geom = {k: v for k, v in dict(ctx.get("escape") or {}).items()
+            if k in RA.GEOMETRY_KEYS}
+    geom.update({k: v for k, v in rk.items() if k in RA.GEOMETRY_KEYS})
+    rest = {k: v for k, v in rk.items() if k not in RA.GEOMETRY_KEYS}
+    return (RA.Rules.from_stack(stack, geom, **rest)
+            if stack is not None else RA.Rules(**geom, **rest))
+
+
+class Routability(Rule):
+    """Where routing will run short, from the placement alone.
+
+    Runs :func:`bdgen.layout.routability.estimate` (BGA escape per side and
+    ring, a congestion map, a via budget) and files one warning per region or
+    ball-grid side over its threshold, with its location and the parts in
+    it. Thresholds and geometry come from the layout spec's optional
+    ``routability:`` section, the stackup (signal layers) and the design's
+    ``ESCAPE`` geometry when the context has them. A warning, not an error:
+    the estimate is a screen whose agreement with a router's opens is
+    measured and modest (knowledge/routing_completion.md).
+    """
+    id = "layout.routability"
+    description = ("BGA escape, congestion and via budget estimated from the "
+                   "placement are within their thresholds")
+    severity = Severity.WARNING
+
+    def check(self, design, ctx):
+        layout, lctx = _layout(ctx)
+        if layout is None or lctx is None:
+            return
+        from bdgen.layout import routability as RA
+        cons = ctx.get("constraints")
+        sec = dict(getattr(cons, "routability", {}) or {})
+        rules = _routability_rules(ctx, layout)
+        th = {k: sec[k] for k in RA.DEFAULT_THRESHOLDS if k in sec}
+        rep = RA.estimate(lctx, layout, rules,
+                          cell_mm=sec.get("cell_mm", 2.5),
+                          resolution_mm=sec.get("resolution_mm", 0.05),
+                          thresholds=th, corridors=RA.corridor_reservations(
+                              lctx, layout, cons, rules))
+        for kind, msg, data in rep.findings():
+            refs = tuple(data.get("refs", ())[:8]) or (
+                (data["ref"],) if "ref" in data else ())
+            xy = data.get("peak_xy") or data.get("xy")
+            yield self.warn(
+                "%s: %s" % (kind, msg), refs=refs,
+                fix={"action": {"congestion": "spread_or_reorient",
+                                "vias": "free_via_sites",
+                                "bga": "escape_layers_or_rules"}[kind],
+                     "at_mm": xy},
+                data={"kind": kind, **{k: v for k, v in data.items()
+                                       if k != "refs"}})
+
+
+def block_rule_tag(message: str, note: str) -> str:
+    """Append the block rule ID ("[block rule B2]") to a finding that a ``block_rules:`` entry produced
+    (:mod:`bdgen.layout.block_rules` notes start with the ID), so the reader knows which datasheet rule it is."""
+    import re as _re
+    m = _re.match(r"(B\d+): ", note or "")
+    return "%s [block rule %s]" % (message, m.group(1)) if m else message
+
+
+class EscapeBudget(Rule):
+    """Each IC has the via sites its escape needs within reach.
+
+    :func:`bdgen.layout.routability.escape_budget`: for every part with at
+    least ``escape_min_pins`` signal pins (connectors skipped), legal via
+    sites within ``escape_radius_mm`` of its courtyard against one per signal
+    pin (``escape_per_pin``), one per plane pad of its own and one per plane
+    pad of every other part in that ring. A warning: a shortfall says the
+    support parts packed round the IC have taken the room its escape needs,
+    which no router can give back.
+    """
+    id = "layout.escape_budget"
+    description = ("Every IC has at least one reachable via site per signal "
+                   "pin after its support parts are placed")
+    severity = Severity.WARNING
+
+    def check(self, design, ctx):
+        layout, lctx = _layout(ctx)
+        if layout is None or lctx is None:
+            return
+        from bdgen.layout import routability as RA
+        cons = ctx.get("constraints")
+        sec = dict(getattr(cons, "routability", {}) or {})
+        rules = _routability_rules(ctx, layout)
+        for d in RA.escape_budget(
+                lctx, layout, rules, cons=cons,
+                radius_mm=sec.get("escape_radius_mm"),
+                min_pins=sec.get("escape_min_pins"),
+                per_pin=sec.get("escape_per_pin")):
+            if d["shortfall"] <= 0:
+                continue
+            yield self.warn(
+                "%s: %d signal pins, %d plane pads and %d competing plane-pad "
+                "vias need %.0f via sites within %.1f mm; %.0f fit (%.0f "
+                "short). Crowding it: %s" % (
+                    d["ref"], d["signal_pins"], d["plane_pads"],
+                    d["competing_vias"], d["need"], d["radius_mm"],
+                    d["sites"], d["shortfall"],
+                    ", ".join(d["crowding"][:8]) or "its own pads"),
+                refs=(d["ref"],) + tuple(d["crowding"][:7]),
+                fix={"action": "free_via_sites", "ref": d["ref"],
+                     "box_mm": d["box"]},
+                data=d)
+
+
+class _ContractRule(Rule):
+    """A placement contract (:mod:`bdgen.layout.contracts`) as a rule.
+
+    The contract's own ``findings`` are the measurement; this only turns them
+    into violations, so the rule, the placer's cost term and the repair's
+    penalty cannot disagree. Waivers: a ``bdgen.verify.Waiver`` whose ``type``
+    is the rule id, applied with :func:`bdgen.rules.apply_waivers`.
+    """
+    severity = Severity.ERROR
+
+    def check(self, design, ctx):
+        layout, lctx = _layout(ctx)
+        cons = ctx.get("constraints")
+        if layout is None or lctx is None or cons is None:
+            return
+        from bdgen.layout import contracts as C
+        found = C.items_for_rule(cons, self.id)
+        if not found:
+            return
+        view = C.LayoutView(lctx, layout)
+        for item in found:
+            for f in item.findings(view):
+                make = self.warn if f.severity == "warning" else self.err
+                yield make(block_rule_tag(f.message, f.data.get("note", "")),
+                           refs=tuple(f.refs), nets=tuple(f.nets),
+                           fix=dict(f.fix),
+                           data=dict(f.data, excess=round(f.excess, 4)))
+
+
+class ClusterExtent(_ContractRule):
+    """Declared clusters stay within their bounding size. A cluster's region
+    is checked by ``layout.region``, which counts the cluster's parts as the
+    region's members."""
+    id = "layout.cluster"
+    description = "A declared cluster's parts fit inside its bounding size"
+
+
+class DecouplingContract(_ContractRule):
+    """A declared decoupling capacitor within its distance of the pin it
+    serves, pad to pad, and on the same side unless allowed. A pair declared
+    here is not also judged by ``power.decap_distance`` (a guideline)."""
+    id = "layout.decoupling"
+    description = "A declared decoupling cap sits within its distance of its pin"
+
+
+class EsdFirstContract(_ContractRule):
+    """A declared protection part at its connector and first on each net."""
+    id = "layout.esd_first"
+    description = ("An ESD/TVS part sits at its connector, ahead of every "
+                   "other part on the nets they share")
+
+
+class CrystalContract(_ContractRule):
+    """A crystal or oscillator at the pins it drives, nothing unrelated on the
+    straight path, and an optional guard band."""
+    id = "layout.crystal"
+    description = ("A crystal sits within its distance of its device, with no "
+                   "unrelated part between them or in its guard band")
+
+
+class AnalogSeparationContract(_ContractRule):
+    """Named sensitive parts at least a distance from named aggressors (the
+    explicit form of ``layout.domain_separation``, which reads inferred
+    domains)."""
+    id = "layout.analog_separation"
+    description = "Declared sensitive parts keep their distance from aggressors"
+
+
+class EnvelopeContract(_ContractRule):
+    """No part tall enough to reach a declared 3D envelope sits under it."""
+    id = "layout.envelope"
+    description = ("No part whose height enters a declared 3D envelope sits "
+                   "inside its outline")
+
+
+class HeightLimitContract(_ContractRule):
+    """No part taller than a region's ``max_height_mm`` overlaps it."""
+    id = "layout.height_limit"
+    description = "No part overlapping a height-limited region exceeds its limit"
+
+
+class CorridorContract(_ContractRule):
+    """No part other than its two end parts sits in a declared bus corridor."""
+    id = "layout.corridor"
+    description = "Declared bus corridors are clear of parts"
+
+
+class MatchedGroupContract(_ContractRule):
+    """Rows and mirror pairs placed alike: rotation, side, alignment, pitch."""
+    id = "layout.matched_group"
+    description = ("Parts in a matched group share rotation and side and sit "
+                   "aligned at their pitch, or mirrored about one axis")
+
+
+def contract_rules() -> list:
+    return [ClusterExtent(), DecouplingContract(), EsdFirstContract(),
+            CrystalContract(), AnalogSeparationContract(), EnvelopeContract(),
+            HeightLimitContract(), MatchedGroupContract(), CorridorContract()]
+
+
 def rules():
     return [EdgeAssignment(), EdgeGroupsOpposite(), EdgeGroupFit(),
             ProximityRule(), MatchedDistanceRule(), BetweenRule(),
@@ -1318,4 +1550,5 @@ def rules():
             CanClearsMechanical(), InterfaceCapacity(),
             DeclaredFeaturesDisjoint(), CalibrationStale(), EnclosureHeight(),
             CourtyardPlausibility(), FiducialCoverage(),
-            BottomSideThruHole()]
+            BottomSideThruHole(), Routability(), EscapeBudget()] \
+        + contract_rules()

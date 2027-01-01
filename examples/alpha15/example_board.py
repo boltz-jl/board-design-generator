@@ -35,5 +35,8 @@ stackup = example_stackup
 #: --constraints-factory constraints``).
 constraints = example_constraints
 mechanical = example_mechanical
+#: The outline the placer uses, under the name ``bdgen routability --design``
+#: looks for.
+layout_board = example_layout_board
 #: ``bdgen report example_board ...`` looks for ``<module>_spec``.
 example_board_spec = example_spec

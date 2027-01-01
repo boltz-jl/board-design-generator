@@ -1,4 +1,4 @@
-<!-- doc: title="Closing the last open connections on a dense board" status=draft date=2026-12-01 owner=boltz-jl -->
+<!-- doc: title="Closing the last open connections on a dense board" status=draft date=2026-12-31 owner=boltz-jl -->
 # Closing the last open connections on a dense board
 
 The last few hundred open connections of a dense, partly hand-routed board, after the critical nets are
@@ -52,7 +52,10 @@ took a dense power area from 37 to 26 open connections. *measured, 2026-11*
 3. **Move the part**, or **flip it to the other side** (`board_edit.py flip:REF:x,y:rot`). A pull-up or a
    setting resistor can sit anywhere on its net; `tools/fit_part.py BOARD --ref REF --side F|B --win ...`
    lists the sites where it fits with each pad clear of other nets' copper. One flipped resistor closed a
-   connection that had no via site on its side. *measured*
+   connection that had no via site on its side. *measured* For many ends at once, `tools/move_reroute.py
+   --from-report RIP.json` moves the two-pad parts a `fanout_rip.py` report names as blocking (its
+   `blocking_parts`), takes up their own copper and keeps a decoupling cap within `--decap-mm` of its pin;
+   route their nets again afterwards.
 4. **Remove the part** if the design allows it (a duplicate pull-up, a dropped option):
    `tools/part_remove.py` removes it and lists the copper that only served it as `board_edit.py`
    operations, to read before applying. *measured: four parallel pull-ups removed with their copper, one
@@ -67,6 +70,30 @@ took a dense power area from 37 to 26 open connections. *measured, 2026-11*
      reading the package table;
    - a moved ball can free a neighbour's exit, so test the swaps together as well as one at a time.
 
+## Buried vias for inner-layer hops
+
+- **On a board whose outer layers are full of SMD pads, let inner-layer hops use buried vias.** A through via
+  needs a clear site on every copper layer; a change between two inner routing layers does not need the outer
+  layers at all. Where the fab drills buried vias (mechanically drilled, plugged and capped),
+  declare the span: `hop_router.py --buried-via D/H:LAYERA-LAYERB` (inner layers
+  only; a span to an outer layer is a blind via and is refused). The router places one only where it is cheaper
+  than a through via or the only via that fits, never in a BGA courtyard and never as a plane drop. On a dense 8-layer board with one inner span declared, the router found three routes it had not found
+  before, each through buried vias, but all three crossed a supply pour on the span's lower layer and were taken
+  up again for cutting it; most open connections were walled in at a pad end, which no via type helps. Buried vias
+  help the hop between inner layers, not an end boxed in on an outer layer: fan those out first, and keep the
+  pours on the span's layers out of the routes (no `--cross-pours` for them) when trying buried vias.
+  *measured, KiCad 10, 2026-12*
+- **Keep the planes inside the span solid enough.** A buried via between two inner signal layers also crosses
+  the plane layers between them, which clear round it like round a through via: the same antipad, but the
+  outer layers stay free.
+- **The tool does not change the board's rules.** Allow blind/buried vias in the project (Board Setup >
+  Constraints, `allow_blind_buried_vias`) and give the fab the drill span. KiCad 10's DRC did not flag a buried
+  via with the setting off on a synthetic board, so DRC passing does not prove the project allows them.
+  *observed, KiCad 10, 2026-12*
+- **A buried via's hole is only on its span.** A model that puts every via hole on every layer blocks tracks
+  on the outer layers above a buried via and makes the router and fan-out tools refuse sites that are free;
+  read the via's layer set (`IsOnLayer` per copper layer, type not `VIATYPE_THROUGH`).
+
 ## Order of the passes
 
 1. **Prune redundant plane-net ties** on the outer layers. Each SMD pad of a plane net keeps its shortest
@@ -77,10 +104,21 @@ took a dense power area from 37 to 26 open connections. *measured, 2026-11*
 2. **Fan out the stuck ends**: the small via at the nearest free site (a 0.05 mm grid out to about 1.2 mm),
    joined by a short straight stub on the pin's layer, clear of other copper on every layer, of every hole
    and of the board edge. Stuck ends include stub tracks left without their via by earlier runs, not only
-   pads. *measured: 212 -> 164 open with pads, 156 -> 150 more with stub ends*
+   pads. *measured: 212 -> 164 open with pads, 156 -> 150 more with stub ends* `tools/fanout_stuck.py` does
+   this pass (`--from-report` takes the ends `hop_router.py --report` lists without escape; `--bga-via` inside
+   BGA courtyards where the rules allow it; `--cross-pours` for a flood on a routing layer); after the router
+   pass, `--remove-unused` takes out the fan-outs whose via nothing but its own stub reaches.
 3. **Let the fan-out take up movable copper in the way**: thin unlocked plane and rail ties (re-tied by
    the next pass) and, as a second option, unlocked slow-signal tracks (routed again by the router). Score
    a site by its distance plus a cost per track taken up, and prefer sites that take up nothing.
+   `fanout_stuck.py` reports how each end's candidate sites were blocked, so "movable copper only" ends can
+   be handed to the rip-up (`hop_router.py --ripup`, with `--rip-power` for unlocked supply copper).
+   `tools/fanout_rip.py` places such fan-outs itself: fanout_stuck's checks, but other nets' unlocked tracks
+   and vias in the way are taken up (`--max-victims N` nets per end; never locked copper, pair halves or
+   `--protect-class`); `--via-in-pad` where the process fills and caps vias in pads, `--neck-classes` for a
+   narrow stub from a wide class's pin to its via. Run it with `--max-victims 0` first (free sites only), then
+   victims in small batches (Rip-up, below). Ends it finds blocked by other parts' pads go to
+   `tools/move_reroute.py` (the order of fixes above, step 3).
 4. **Route the open connections one at a time** with a maze router over the signal layers, through new
    small vias and the net's existing vias (a fan-out via is a ready-made layer change); then a rip-up pass
    for those still open, kept only where the board's open count falls. `tools/hop_router.py` does this
@@ -94,14 +132,86 @@ straight site had no path within 3 mm at all. *measured, 2026-11*
 
 ## Rip-up
 
+- **Pins next to a BGA need the BGA via to escape.** A router that never places a via inside a BGA courtyard
+  leaves every pin whose only free sites lie in the courtyard (the passives tucked against the part, the outer
+  balls' neighbours) boxed in, round after round. Allow the small via the BGA-area rule permits there, at that
+  rule's clearance (`hop_router.py --bga-via D/H`, `fanout_stuck.py --bga-via D/H`), and nowhere else.
+  *measured, a dense 8-layer board with two BGAs, 2026-12*
+- **Free sites first; victims only in small, gated batches.** On a dense private 8-layer board, fan-outs at free
+  sites only (via in pad allowed, the smallest via the rules allow outside the BGAs) followed by a router pass over
+  every inner layer that can carry signals took the open connections 256 -> 232 with no DRC error and no net worse.
+  Taking victims in bulk instead (179 fan-outs taking up 72 nets) and then re-routing everything made the board
+  worse, 259 -> 282: not every victim found its way back. `fanout_rip.py --max-victims 0` first; then a few ends at a
+  time with `--max-victims 1` (`--limit`), each batch re-routed and kept only where the open count fell.
+  *measured, 2026-12*
+- **Move shunt parts only to clear a site, never a series part.** Moving the series resistor of a clock pair took
+  one half away from the other and broke the pair; moving the series resistor of a serial-bus clock opened both
+  of its nets, and the router did not re-join them. `move_reroute.py` moves only parts with a pad on a ground or
+  supply net (`--allow-series` to override) and leaves parts on a differential pair (and on `--protect-class`)
+  where they are. *observed, a private design, 2026-12*
+- **Give every part move an objective; apply routability relief on a routed board in small batches.** A move
+  tool that was handed a list of parts and no stuck ends moved each part to the nearest legal site anyway (312 of
+  395 in a dry run), taking up its copper for nothing; `move_reroute.py` now leaves a part with no objective, and
+  `--targets` takes the offsets a placement-time relief suggests (`bdgen.layout.routefield` with
+  `legalize._route_relief` on `routability.load_board`). On a dense 8-layer board with about 180 open connections,
+  the relief found a cheaper spot for 336 of 395 movable shunt parts (cost 0.29 -> 0.20). Applied where the routed
+  board had room and re-routed with rip-up: 11 moves in one area closed 4 connections; 31 and 45 moves in two
+  other areas closed none and left other nets worse. The field does not see the board's unlocked copper (unless
+  loaded with `include_tracks`), so every move takes up routing the router must win back: move a few parts near
+  open ends at a time, gate each batch, keep only batches where the open count fell. *measured, 2027-01*
+- **A rip-up pass can close one net by taking another's path.** The gate's per-net check caught a supply that a
+  re-route left open while a previously open neighbour closed through its old path. Repair: put back the supply's
+  old pieces, take up the neighbour's copper that shorts them (the neighbour is then open as before), and re-gate.
+  *observed, 2027-01*
+- **Take up a moved part's copper up to the first junction.** A walk that stopped at the track touching the
+  pad's junction left a dangling stub where the pad's track met it; the piece up to the junction belongs to
+  the part, the junction stays. *observed, 2026-12*
 - **Rip up slow nets only.** Never take up a pair half, a transceiver net, a DDR net or a supply in a
   general rip-up pass.
+- **Supply copper may be ripped and re-laid when the gate guards it.** On the same board, unlocked supply tracks
+  and vias walled several signal ends in. Taking them up was worth it only with the guards of a signal rip-up
+  plus two: the supply re-laid at its class width (never necked silently), and no taken-up net with more open
+  connections than before, checked per net; plane nets and locked copper stay out of it. `hop_router.py
+  --ripup --rip-power`. *measured, 2026-12*
 - **A thin supply track may be taken up where it closes a loop**: its net stays joined without it, which
   the connectivity count after the take-up shows. Keep the change only if the open count falls; revert if
   the taken-up tracks leave other than two ends to reconnect.
 - **Check every result per net, not just the total.** A fan-out that took up signal tracks closed three
   rails but left two signals open that it could not route again (net gain one); the same pass with only
   plane and rail tracks movable was the better result. *measured, 2026-11*
+
+## Hand routing the tail (a private 8-layer RF board, 2027-01)
+
+Learned taking the board from about 180 to about 160 open connections in a day, partly with the router and partly by
+hand (a via or a short path placed by script and checked by DRC at once; a fast DRC program made a few seconds a try).
+
+- **Read the rule a finding names before blaming a net class.** A via beside a power pin was refused, and the power
+  class's 0.2 mm clearance was blamed; the finding named the board-wide custom rule (0.1 mm), which overrides net-class
+  clearances, and the gap was 0.075 mm, not 0.125 as read. A rule change was proposed to the owner that was not needed;
+  at 0.1 mm both "blocked" pins were routed. Read `rule '<name>'` in the DRC message, and recompute the gap from the
+  pad boxes, before proposing a rule. *observed, 2027-01*
+- **The router places no via inside a pad: place the escape by hand, then route the net alone.** Two nets whose far
+  ends were small resistors closed (29 mm) once a via was placed in each resistor pad and the router was run on those
+  nets only. Seeding pad vias at both ends of 34 other failing nets and routing them closed none: their ends were not
+  the problem, the paths between were. Seed an escape only where the triage (via sites within 1 mm of each end) shows
+  the end has no site outside the pad. *measured, 2027-01*
+- **Raise the length cap before raising the rip-up limits.** The router's default longest connection (50 mm) had left
+  10 connections never tried; with 150 mm and an 8 mm window a pass closed 7. Raising the rip-up limits alone (80
+  tracks, 10 nets per connection) closed nothing. *measured, 2027-01*
+- **A pour can be cut by another net's route without any guard noticing.** A new route crossed a supply pour on an
+  inner layer and cut two decoupling capacitors off from it. The router saw the supply net get worse but only took up
+  that net's own new copper (none); the island guard, which counts islands holding a pad or via, did not rise,
+  because the same run removed an island elsewhere. The per-net gate after the pass caught it. When a pour net gets
+  worse with no new copper of its own, take up, by bisection, the other nets' new routes that cross its pour (a fix
+  the router needs); until then, gate per net after every pass. *observed, 2027-01*
+- **Shrink vias only where every contact survives.** Replacing 0.6/0.3 vias by the 0.45/0.2 board minimum frees
+  room, but routers end tracks on the ring and fan-out vias overlap pad edges: shrinking every eligible via opened 72
+  connections; keeping only those whose own-net contacts all still touch at the smaller size shrank 583 of 1054 with
+  no connection lost (`tools/via_shrink.py`). *measured, 2027-01*
+- **A lone test pad far from its rail can cost a corridor.** A power test pad kept in a grouped test field was fed by
+  a 35 mm, 0.5 mm wide trunk that ran down the one empty inner layer through the densest block and walled about nine
+  signals in. With the owner's agreement the pad moved beside its rail (placed on the rail's own track) and the trunk
+  went. Check what each test pad's feed crosses before grouping test pads by phase. *observed, 2027-01*
 
 ## Signals across a supply pour
 
@@ -212,7 +322,67 @@ Record the new hash after the write.
 - **Setting parts go at their IC**, and no part goes under another part's exposed pad on the other side;
   see [placement.md](placement.md).
 
+## Routability estimate before routing (`bdgen routability`)
+
+`bdgen/layout/routability.py` estimates, from a placement alone and in under a second for a 470-part board,
+where routing will run short: BGA escape per side and ring, a congestion map, a via budget. Checked against
+the open connections a router left on two boards (2.5 mm cells; open ends per cell from KiCad's DRC report).
+
+- **Score a hot-spot map per pad, not per cell.** Open ends sit on pads, so any map that follows pad density
+  "predicts" them: pad count per cell alone had a rank correlation of 0.50 to 0.56 with open ends per cell on
+  both boards, as good as or better than every estimate. The fair test is the open rate of the pads in hot
+  cells against the others (`compare_opens`, `rate_ratio`). *measured, 2026-12*
+- **On a partly hand-routed private 8-layer board (four signal layers, two 0.8 mm BGAs), the map carried
+  information beyond density.** Congestion hot cells were 13% of the board and held 59% of the signal open
+  ends; their pads were left open 1.95 times as often as the others (rank correlation with open rate 0.31,
+  against 0.16 for pad count). Via-budget hot cells held 70% of the plane-net open ends in 14% of the board,
+  open rate 3.8 times. *measured, 2026-12*
+- **On an older routed result of the bundled example (four signal layers) it carried none.** Pads in hot
+  cells were open no more often than others (rate ratio 0.7 to 0.9 at the default thresholds); 55% of the
+  BGA's signal balls were open, on every ring alike, which says that router was the limit, not the placement. Treat the map as a screen:
+  look at the regions it names, do not rank placements by its scalar (the example's D-075 and its
+  measured-supply follow-up found aggregate figures do not rank completion either). *measured, 2026-12*
+- **Read the board's own design rules before judging a BGA escape.** With a 0.254 mm hole-to-copper rule a
+  0.8 mm ball field has no trace between two escape vias and each inner layer takes one ring; with 0.20 mm it
+  takes one trace per channel. On the private board that is "needs five signal layers, has four" against
+  "fits in four"; the board escaped every inner ring. The estimate reads the minimums from the project file
+  beside the board (`rules_from_project`). *measured*
+- **Ground floods do not take channel; supply pours and keep-outs do.** Calling a layer a plane because one
+  zone covers most of it took a mixed signal and supply-pour layer out of routing on the private board (three
+  routing layers instead of four). The layer table's `power` type says which layers are planes. *measured*
+
 ## Tooling traps
+
+Measured on a dense 8-layer board with two BGAs and locked hand routing, KiCad 10, 2026-12 (the general
+scripting pitfalls are in [kicad_python.md](kicad_python.md)):
+
+- **After `Remove()` the board object may be unusable: delete, save and reload.** Later calls on the same board
+  failed. A tool that takes items up for a trial moves them
+  away and clears their net (hop_router's rip-up), and deletes for real only at the end, through
+  `board.Delete()`; anything after that runs on the board saved and loaded again.
+- **`GetEffectiveNetClass()` and `GetRatsnestForNet()` return objects you cannot use from KiCad 10's Python.**
+  Neither gave a net class or ratsnest edges a tool could read. Read the class by name, `net.GetNetClassName()`, and look it up in the design settings'
+  `m_NetSettings.GetNetclasses()` (the default class from `GetDefaultNetclass()`); take ratsnest ends from
+  pcbnew's connectivity clusters (`hop_router.py`) or from kicad-cli's DRC JSON (`unconnected_items`, capped at
+  about 500).
+- **A pcbnew script piped into `tail` can look hung.** Python buffers its output when it is not a terminal, so
+  `... | tail` shows nothing until the script ends, which on a large board is many minutes: it was taken for a
+  hang and stopped. Run it with `python -u` (or `print(..., flush=True)`) to a log file and read the log.
+- **Compare pcbnew items by uuid, never with `is`.** Every listing of the board's tracks hands out new
+  wrappers; a fan-out remover that skipped "itself" with `t is via` found every via used by itself and removed
+  none. `item.m_Uuid.AsString()` (kicad_python.md says the same; it was missed again in new code).
+- **A layer named like a supply is taken for a plane and never routed.** hop_router's default `--plane-layer-re`
+  (`gnd|pwr|power|plane|vcc|vdd|vss`) classes an inner layer named like "In4_Power" as a plane even when it carries
+  slow signals beside its pours, so no pass ever routes on it. On a mixed layer give `--layers` (and
+  `--plane-layers`) explicitly; it is one of the changes behind the 256 -> 232 above. *measured, 2026-12*
+- **`parse_known_args` abbreviates.** A wrapper that took its own options first with `parse_known_args` and passed
+  the rest on read `--via 0.6/0.3` as its own `--via-in-pad`, then failed on the stray value. Build such a parser
+  with `allow_abbrev=False`. *measured, synthetic board*
+- **Keep a fan-out via off its own pad.** A via placed touching its SMD pad (edge on edge) counts as joined to
+  the pad, so a remover that asks "does anything but its stub reach this via" keeps every unused fan-out. Place
+  the via a small gap away (`fanout_stuck.py --pad-gap`, 0.05 mm). *measured, synthetic board* Where the process
+  fills and caps vias in pads (`fanout_rip.py --via-in-pad`), a via in its pad is a real fan-out: remove the unused
+  ones by the report's uuids and check them by eye, since the remover sees the pad as using the via.
 
 - **A router wrapper that copies its input to its output when it finds no route** leaves a "result" file
   that looks like success, and a stale one from an earlier run looks the same. Check the run's own success

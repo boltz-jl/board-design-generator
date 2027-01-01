@@ -539,8 +539,8 @@ def _displace(ctx, layout, ref: str, obstacles):
     return _free_spot(ctx, layout, ref, obstacles)
 
 
-def _place(ctx, layout, ref, pos):
-    """Write a box position back as a placement, preserving the lock flag."""
+def _placement_for(ctx, layout, ref, pos):
+    """The placement a box position stands for, preserving side and lock."""
     from bdgen.layout.model import Placement
     from bdgen.layout.seed import _origin_for
     x0, y0, w, h = pos
@@ -550,9 +550,14 @@ def _place(ctx, layout, ref, pos):
     cx, cy = x0 + 0.5 * w, y0 + 0.5 * h
     ox, oy = _origin_for(ctx, ref, cx, cy, rot)
     old = layout.placements[ref]
-    layout.placements[ref] = Placement(
+    return Placement(
         ref=ref, x=ox, y=oy, rotation=rot, side=old.side, locked=old.locked,
         note="moved to satisfy a declared constraint")
+
+
+def _place(ctx, layout, ref, pos):
+    """Write a box position back as a placement, preserving the lock flag."""
+    layout.placements[ref] = _placement_for(ctx, layout, ref, pos)
 
 
 def enforce(ctx, layout, cons, max_displace: int = 40,
@@ -781,13 +786,14 @@ def _between_offset(ctx, layout, bt, box=None, ref=None) -> float:
         return 0.0
     vx, vy = cb[0] - ca[0], cb[1] - ca[1]
     l2 = vx * vx + vy * vy
-    bias = float(getattr(bt, "bias", 0.5))
+    from bdgen.layout.cost import between_band
+    band = bt.band() if hasattr(bt, "band") else getattr(bt, "bias", 0.5)
+    lo, hi = between_band(band)
     if l2 < 1e-12:
-        t = bias
+        t = lo
     else:
         t = ((c[0] - ca[0]) * vx + (c[1] - ca[1]) * vy) / l2
-        lo, hi = min(bias, 0.5), max(bias, 0.5)
-        t = min(max(t, lo), hi) if hi > lo else bias
+        t = min(max(t, lo), hi) if hi > lo else lo
     px, py = ca[0] + t * vx, ca[1] + t * vy
     return math.hypot(px - c[0], py - c[1])
 
@@ -824,7 +830,25 @@ def part_penalty(ctx, layout, cons, ref: str, box=None) -> float:
     for bt in pc.get("between", ()):
         total += max(0.0, _between_offset(ctx, layout, bt, box=box, ref=ref)
                      - bt.max_mm)
+    total += _contract_excess(ctx, layout, cons, ref, box=box)
     return total
+
+
+def _contract_excess(ctx, layout, cons, ref, box=None) -> float:
+    """Placement-contract excess involving ``ref`` (:mod:`bdgen.layout.contracts`).
+
+    The contracts' own measurement, the one their rules report, with ``ref``
+    optionally relocated to ``box`` -- so the proxy and the true penalty agree
+    on contracts, unlike the courtyard-gap proxy for matched sets.
+    """
+    from bdgen.layout import contracts as C
+    if not C.items(cons) or ref not in layout.placements:
+        return 0.0
+    override = None
+    if box is not None:
+        override = {ref: _placement_for(
+            ctx, layout, ref, (box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0))}
+    return C.part_excess(ctx, layout, cons, ref, override=override)
 
 
 def enforce_part(ctx, layout, cons, ref: str, judge=None,
@@ -998,6 +1022,7 @@ def true_penalty(design, ctx, layout, cons, ref: str) -> float:
         total += max(0.0, spread - md.tolerance_mm)
     for bt in pc.get("between", ()):
         total += max(0.0, _between_offset(ctx, layout, bt) - bt.max_mm)
+    total += _contract_excess(ctx, layout, cons, ref)
     return total
 
 def _judge_stats(judge) -> dict:
@@ -1044,6 +1069,7 @@ def enforce_parts(ctx, layout, cons, design=None, ruleset=None,
             involved.update(pair)
     for bt in getattr(cons, "between", ()):
         involved.update((bt.ref, bt.a, bt.b))
+    involved |= _contract_refs(ctx, layout, cons)
     involved = {r for r in involved
                 if r in layout.placements and not layout.placements[r].locked}
 
@@ -1103,6 +1129,19 @@ JOINT_TARGETS = 4
 JOINT_ALTS = 3
 
 
+def _contract_refs(ctx, layout, cons) -> set:
+    """Parts a placement contract names, and parts a contract finds over its
+    bound now (an envelope's or a height limit's intruders)."""
+    from bdgen.layout import contracts as C
+    if not C.items(cons):
+        return set()
+    out = set(C.declared_refs(cons))
+    for f in C.findings(C.LayoutView(ctx, layout), cons):
+        if f.severity == "error" and f.excess > 0.0:
+            out.update(f.refs)
+    return out
+
+
 def _constrained_refs(cons) -> set:
     out = set()
     for pr in getattr(cons, "proximity", ()):
@@ -1112,6 +1151,8 @@ def _constrained_refs(cons) -> set:
             out.update(pair)
     for bt in getattr(cons, "between", ()):
         out.update((bt.ref, bt.a, bt.b))
+    from bdgen.layout import contracts as C
+    out.update(C.declared_refs(cons))
     return out
 
 
@@ -1143,11 +1184,23 @@ def constraint_excess(design, ctx, layout, cons) -> dict:
     for i, bt in enumerate(getattr(cons, "between", ())):
         out[("between", i)] = max(0.0, _between_offset(ctx, layout, bt)
                                   - bt.max_mm)
+    from bdgen.layout import contracts as C
+    view = None
+    for i, c in enumerate(C.items(cons)):
+        view = view or C.LayoutView(ctx, layout)
+        out[("contract", i)] = sum(f.excess for f in c.findings(view)
+                                   if f.severity == "error")
     return out
 
 
 def _name(cons, key) -> str:
     kind, i = key
+    if kind == "contract":
+        from bdgen.layout import contracts as C
+        c = C.items(cons)[i]
+        label = getattr(c, "name", "") or "/".join(c.declared_refs()[:3]) or \
+            getattr(getattr(c, "region", None), "name", "")
+        return "%s %s" % (c.rule, label)
     c = getattr(cons, kind)[i]
     if kind == "proximity":
         return "proximity %s-%s" % (c.a, c.b)

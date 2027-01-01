@@ -168,11 +168,12 @@ class BlockReport:
     twin_swaps: int = 0                                # identical parts exchanged afterwards (swap_twins)
     support_swaps: dict = field(default_factory=dict)  # passives moved towards their pins (swap_supports)
     copies: dict = field(default_factory=dict)         # copy block -> {"copied": n, "placed_own": [refs]}
+    owner_mismatch: dict = field(default_factory=dict)  # support ref -> (owner, why): recorded owner not on its nets
 
     def summary(self) -> dict:
         d = sorted(v[2] for v in self.pin_distance.values())
         return {"blocks": len(self.blocks), "overflow": len(self.overflow), "unplaced": len(self.unplaced),
-                "unassigned": len(self.unassigned),
+                "unassigned": len(self.unassigned), "owner_mismatch": len(self.owner_mismatch),
                 "support_pin_mm_median": round(d[len(d) // 2], 2) if d else None,
                 "support_pin_mm_p90": round(d[int(len(d) * 0.9)], 2) if d else None,
                 "support_over_5mm": sum(1 for x in d if x > 5.0)}
@@ -225,6 +226,26 @@ def assign_owners(design, declared: dict = None) -> dict:
         load[owner] = load.get(owner, 0) + 1
         given[ref] = owner
     return given
+
+
+def owner_mismatches(design) -> dict:
+    """Support parts whose recorded ``decouples`` owner it does not serve: {ref: (owner, why)}.
+
+    A design may write owners by hand (or a generator may carry them over from an earlier netlist). An owner
+    that is not placed, or that shares no non-ground net with the part, pulls the part to the wrong place
+    and nothing else notices: the pin distance is then measured to a pin it does not serve, or to none."""
+    out = {}
+    for ref, inst in design.instances.items():
+        owner = inst.attributes.get("decouples")
+        if not owner or _active(ref):
+            continue
+        if owner not in design.instances:
+            out[ref] = (owner, "owner is not in the design")
+            continue
+        mine = {n for n in design.nets_on(ref) if not _ground(n)}
+        if not mine & set(design.nets_on(owner)):
+            out[ref] = (owner, "shares no non-ground net with its owner")
+    return out
 
 
 def _owner(design, ref: str, depth: int = 4) -> str:
@@ -1140,6 +1161,7 @@ def place_blocks(design, plan: BlockPlan, board: Board, ctx: LayoutContext = Non
         for r in ((blk.main,) if blk.main else ()) + tuple(blk.refs):
             decl[r] = {blk.name} | parents.get(blk.name, set())
     rep.owners_balanced = assign_owners(design, decl)
+    rep.owner_mismatch = owner_mismatches(design)
     ctx = ctx or LayoutContext(design, board)
     member, unassigned = membership(design, ctx, plan)
     rep.unassigned = unassigned

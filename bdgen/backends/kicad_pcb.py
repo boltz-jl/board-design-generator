@@ -168,12 +168,15 @@ def _place_footprint(mod, lib_id, ref, value, x, y, rotation, design_name,
         rotation = -float(rotation or 0.0)
     out = [S("footprint"), lib_id]
     # a module carries its own version/generator/layer headers; the board
-    # supplies placement instead
+    # supplies placement instead.  `layer` must go too: the head below writes
+    # the footprint's side, and a second `(layer "F.Cu")` copied from the
+    # library (where `_flip_node` cannot swap a bare value) is the one KiCad 10
+    # keeps -- every bottom part loaded on the top.
     for child in mod[2:]:
         if not isinstance(child, list):
             continue
         tag = sexpr.head(child)
-        if tag in ("version", "generator", "generator_version", "at",
+        if tag in ("version", "generator", "generator_version", "at", "layer",
                    "property", "uuid", "descr", "tags", "path"):
             continue
         if tag == "pad":
@@ -708,7 +711,7 @@ def build_pcb(design, stack, placement=None, outline_mm=DEFAULT_OUTLINE_MM,
 
     # -- copper ------------------------------------------------------------
     if routes is not None:
-        board.extend(_route_nodes(routes, cu, net_codes, report))
+        board.extend(_route_nodes(routes, cu, net_codes, report, design.name))
 
     # -- plane pours -------------------------------------------------------
     if pour is not False:
@@ -737,7 +740,7 @@ def build_pcb(design, stack, placement=None, outline_mm=DEFAULT_OUTLINE_MM,
     return board, report
 
 
-def _route_nodes(routes, cu, net_codes, report) -> list:
+def _route_nodes(routes, cu, net_codes, report, design_name="") -> list:
     """``segment`` and ``via`` records for a :class:`RouteResult`.
 
     Until this existed the emitter wrote footprints, nets, stackup and outline
@@ -751,6 +754,12 @@ def _route_nodes(routes, cu, net_codes, report) -> list:
     few lines above. Getting that wrong would put copper a clean 25 mm from the
     pads it is supposed to join, which DRC would report as several hundred
     unconnected items rather than as an offset.
+
+    Every record carries a stable uuid (from the design, its index and its
+    geometry). Without one KiCad gives each track and via a random uuid on its
+    first save, and every item-by-item comparison of the board (the fixers'
+    scope check, ``bdgen.pcb_diff``) then sees every track as removed and added
+    (BDG-O-014: 14311 changes on the example after one save).
     """
     S = sexpr.Sym
     ox, oy = BOARD_ORIGIN_MM
@@ -786,7 +795,9 @@ def _route_nodes(routes, cu, net_codes, report) -> list:
             [S("end"), round(seg.x1 + ox, 6), round(seg.y1 + oy, 6)],
             [S("width"), seg.width_mm],
             [S("layer"), layer_of(seg.layer)],
-            [S("net"), code]])
+            [S("net"), code],
+            [S("uuid"), _stable_uuid(design_name, "seg", len(out), seg.net, seg.layer, round(seg.x0, 6),
+                                     round(seg.y0, 6), round(seg.x1, 6), round(seg.y1, 6))]])
 
     for via in getattr(routes, "vias", ()):
         code = net_codes.get(via.net)
@@ -809,7 +820,9 @@ def _route_nodes(routes, cu, net_codes, report) -> list:
             [S("size"), via.pad_mm],
             [S("drill"), via.drill_mm],
             [S("layers"), fl, tl],
-            [S("net"), code]]
+            [S("net"), code],
+            [S("uuid"), _stable_uuid(design_name, "via", len(out), via.net, round(via.x, 6), round(via.y, 6),
+                                     fl, tl)]]
         out.append(node)
 
     report["segments"] = len(getattr(routes, "segments", ()))
@@ -2062,7 +2075,7 @@ def drc(pcb_path: str, schematic: str = "", report_path: str = "",
     if schematic:
         args.append("--schematic-parity")
     args.append(pcb_path)
-    res = run_cli(*args)
+    res = run_cli(*args, check=True)
     res["report"] = out if os.path.isfile(out) else ""
     res["severity"] = severity
     return res

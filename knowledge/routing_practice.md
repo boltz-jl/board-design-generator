@@ -59,6 +59,32 @@ each rule checks and which stay guidance: [routing_rules.md](routing_rules.md)),
   example) and beside N's via (one hole-to-hole). Both were
   caught only by the stage's geometric gate, which took the pairs up again. *measured, bundled example,
   2026-12*
+- **Escape a pair from a ball grid as a pair: choose both balls' vias together, then launch the trunk
+  between them.** A breakout from the ball itself cannot leave a 0.8 mm field at a pair's width on the
+  lattice, and the per-ball fanout picks each ball's site alone, so the two vias can land on opposite
+  sides. Rank site pairs: parallel dogbones (same direction, equal length, vias side by side) first, then
+  mirrored, then any legal pair; check each via and dogbone exactly against the pads and against the
+  partner's via and dogbone; reserve both before the trunk search; start the trunk on an inner layer.
+  `bdgen.layout.pairescape`. Synthetic two-BGA board, six pairs: 6/6 coupled with it, 2/6 without.
+  *measured, synthetic, 2026-12*
+- **Check round pads as circles in any clearance gate that judges BGA escapes.** The diagonal gap site
+  clears a 0.40 mm ball by tens of micrometres as a circle and fails it as the ball's bounding square (the
+  corner is 83 um nearer), so a square-pad gate took up every legal escape. *measured, synthetic, 2026-12*
+- **Route pairs first; couple them only where the corridor allows.** On the bundled example (one placement,
+  seed 0) putting the pair nets first in the order, uncoupled, routed 1.9 points more of the board than the
+  router's own order; routing them coupled took 1.05 of that back, because a coupled pair needs a corridor for
+  both tracks and their gap. Over seeds 0/1/2 the coupled stage was +0.5, -4.2 and 0.0 points against the router
+  alone, with 14-16 of 40 pairs coupled and the pair skew tuned to 0.0005-4.6 mm against 8.6-11.1 mm. Measure the
+  stage against the router alone on several seeds before trusting a mean. *measured, bundled example, 2026-12*
+- **Measure what routing leaves for clean-up, not only what it connects.** After the route stage, tidy_routes
+  mitred about 60 % of the right-angle corners and removed 116-153 vertices without changing DRC errors or opens,
+  but the jog count did not fall (140-249 before, 144-252 after): a lattice router's stair steps survive a
+  string-pull pass that keeps every junction, so they need their own pass or a router that does not lay them.
+  *measured, bundled example, 2026-12*
+- **A leader turn must leave room for the outer track's mitre.** The outer half's corner sits k cells along
+  both normals, beyond either run's cells; check those cells at the turn, or the laid trunk fails its exact
+  check afterwards. And when a breakout is boxed in at a trunk end, pull that end back and retry before
+  giving up on coupling. *observed, bundled example and synthetic, 2026-12*
 - **Decide a pair's polarity by breakout length, not by which side a pad lies on.** Testing which side
   of the trunk's first step the P pad lies misread a straight pair as crossed whenever the trunk
   launched sideways (both pads on one side of that step). Each end voting for the assignment that makes
@@ -69,7 +95,18 @@ each rule checks and which stay guidance: [routing_rules.md](routing_rules.md)),
   at its gap. Two geometric limits: the mitre must be at least about 0.3 x the pair pitch, because the
   inner half loses `pitch x tan 22.5` of each mitre leg (a 0.05 mm mitre folds back on a 0.27 mm pair);
   and the straight lead-in before the row must be longer than the offset's shift at the first mitre, or
-  the outer copy starts behind its own segment. `bdgen.layout.lengthmatch`. *measured*
+  the outer copy starts behind its own segment. `bdgen.layout.lengthmatch`; on a KiCad board
+  `tools/length_tune.py --pair P,N=MM` lays the same rows (`serpentine.coupled_path`). *measured*
+- **Check a pair's new halves against each other at the pair's own gap, not the board clearance.** A pair's gap
+  (0.15 mm between 0.1 mm tracks on a 0.25 mm pitch, or a coupled gap below the general clearance) is set by
+  its impedance, and the offset copies keep it by construction. A check of the new N half against the new P
+  half at the board clearance refused every row on a pair whose gap was at the clearance; check them at the
+  smaller of the two, less a rounding allowance, and every other net at the full clearance. *measured,
+  synthetic board, 2026-12*
+- **Tune a pair as a pair on the finished board too.** Tuning one half at a time (`length_tune.py --add` on
+  P, then on N) opens the pair where each bump sits: the halves run apart for the bump's height. Use the
+  coupled rows for length, and one-half bumps only for the last bit of skew. *reference: coupled-bump
+  geometry above; observed on a dense 8-layer board, 2026-12*
 - **Gate the copper a stage made, with exact geometry, and check the gate against KiCad.** The route
   stage checks every track and via against pads, tracks, vias and holes in millimetres and takes up the
   less critical net of any finding; on the synthetic board, after 39 bumps and 63 mm of added length,
@@ -93,6 +130,30 @@ each rule checks and which stay guidance: [routing_rules.md](routing_rules.md)),
   work around them, and a tidy-up that moves a track end leaves the old teardrop behind. They are needed
   where the build standard relies on the 90-degree breakout allowance ([pcb_standards.md](pcb_standards.md)).
   *observed*
+
+## Post-route power audit
+
+DRC 0 proves clearance and connectivity only. Once a board is routed and tidied, before the post-layout analyses
+and again before a fab release, run `tools/power_audit.py BOARD.kicad_pcb` (KiCad's Python) and go through each
+category with `--show`: power copper at signal width, power vias with small drills, ground pads of power parts
+that share a via with another part (`ground daisy-chain`) or have none near (`ground pad no own via`), copper
+and vias under connector bodies, vias in the gap between two pads of a part, and two-pad nets routed the long way
+round (`detour`). Set the thresholds to the design: `--min-power-width` and `--min-power-drill` to the narrowest
+power track and via the design's current allows, `--power`/`--gnd` to its net names, `--connectors` to the parts
+with a metal shell when only those matter. Fix what is real; record what stays and why (for example "power
+neck-downs between BGA balls"). `--fail-on CATS` turns chosen categories into a gate.
+
+- **Read the counts by kind, not as totals.** On a dense multilayer board most of "power at signal width" was
+  the design's own default track width for short power stubs, and "power via small drill" was the board's
+  standard small via used for every net: both say "rate these paths for their current", not "fix 1500 items".
+  The short pieces into fine-pitch pins and between balls of a BGA are listed apart as `power neck-down`
+  (information). The few long ones (a supply over 10 mm at 0.2 mm on an inner layer) are the findings.
+  *measured, a private 14-layer board, 2027-01*
+- **Through-hole headers and board-to-board connectors have no metal shell.** Copper under a plastic body is
+  allowed; narrow `--connectors` to shielded parts (USB, RJ45, coax, M.2 sockets) when the plastic ones swamp
+  the list. *observed*
+
+Check list adapted from studio-edul/pcb-layout-skill `routing_review.md` §1 (MIT; THIRD_PARTY_NOTICES.md).
 
 ## Moving long runs inside
 
@@ -134,15 +195,41 @@ Guard rails, each one learned from a failure or a near miss:
   meanders are the length budget. Check with the design's length check afterwards.
 - **Protect impedance pairs.** Pairs get the exact snap fixes only; redrawing one line of a pair alone
   breaks its coupling. A pair's stair steps need both lines redrawn together, which this tool does not
-  do.
+  do. `redraw45.py`, `angle_fix.py` and `octi_reroute.py` leave pairs alone too; a pair is a declared one
+  (`routing.pairs` of the layout requirements, `--layout-spec`) or a `*_P`/`*_N` net with its partner.
 - **Trim dead ends by DRC, not by a rule of your own.** `rm_dangling.py` removes exactly what KiCad's
-  DRC reports dangling, matched by kind, net, position and length.
+  DRC reports dangling, matched by kind, net, position and length, and then lets the clean-up guard put
+  back any net that opened (KiCad's dangling test looks at track ends, not at a T hanging on a track's middle).
 - **Never trust a home-made connectivity test over KiCad's.** Compare the unconnected count and every net's
-  open count before and after each step; a step that opens anything is undone.
+  open count before and after each step; a step that opens anything is undone. Every clean-up tool now runs
+  the clean-up guard (below) on its own output; DRC with unconnected items stays the final word.
 - **High-speed and matched nets keep their distance.** New runs of a matched bus keep the distance the
   design's rules set from transceiver nets, and the reverse (`--hs`, `--matched`, `--hs-cl`).
 - **No new crossings of a split plane.** On the signal layer next to a split power plane, a new run may
   not cross the plane's zone edges more often than the run it replaces.
+
+### The clean-up guard
+
+Every clean-up tool (`tidy_routes.py`, `redraw45.py`, `angle_fix.py`, `octi_reroute.py`, `rm_dangling.py`) ends by
+running `bdgen/cleanup_guard.py` on its input and output, and the registered fixers (`bdgen/fixers.py`) run it before
+KiCad's DRC. It needs no KiCad. On every net whose copper or fill changed it refuses:
+
+| Check | Refused when | Learned from |
+|---|---|---|
+| `opens` | the net's pads and fills fall into more connected pieces (KiCad's rule: an anchor within the other item's copper grown by half its own width) | near-T openings by tidy and redraw passes; dangling removal at a T |
+| `locked` | a locked track, arc or via moved, was removed or appeared | a snap pass that moved locked copper of a copied cell |
+| `pair-coupling` | a pair lost more than 0.2 mm of the length it runs at its gap (declared `routing.pair_gap_mm`, else the gap it was routed at) | halves of a pair re-drawn one at a time |
+| `pair-skew` | a pair's skew went over its declared tolerance, or over its old value when that was already over, or grew by more than 0.05 mm with none declared | a serpentine straightened on one half |
+| `length-group` | a length group's spread went over its `tolerance_mm` (or grew, if it was over already) | serpentines straightened by tidy passes |
+| `footprint` | a part moved: no clean-up step may do that (the whole edit is undone) | |
+
+A net that fails is put back as it was in the input, its tracks, arcs and vias byte for byte; both halves of a pair,
+and the changed members of a length group, go back together; a net whose new copper would come within `--guard-cl`
+(0.2 mm) of copper put back goes back too, so a revert never makes a clearance error. Zone fills are left as the
+tool wrote them: refill before DRC. Each tool writes `OUT.guard.json`; `--no-guard` skips it. Pairs and length
+groups that live only in the layout requirements need `--layout-spec` (JSON in KiCad's Python, which has no
+PyYAML; `LAYOUT_SPEC` for `tools/tidy_pipeline.sh`): without it the guard knows only `*_P`/`*_N` pairs, and a
+serpentine on an undeclared net is just a long track. Regression cases: `regress/cases/cleanup-guard-*`.
 
 ## Lessons
 
@@ -195,7 +282,11 @@ Guard rails, each one learned from a failure or a near miss:
   connection where a track ended close to, but not exactly on, another track of its net: the end was not taken as
   an anchor, the host track was redrawn, and the end was left in the air. Three nets on two boards (a
   compensation node, a supply and a blocking line). Run DRC with unconnected items after every tidy pass, not only
-  at the end; `tools/tidy_pipeline.sh` prints the count per step. *measured*
+  at the end; `tools/tidy_pipeline.sh` prints the count per step. *measured* Fixed 2026-12-30: `tidy_routes.py`
+  splits a host track at an end within its connection reach (half the two widths) and moves the end onto it;
+  `redraw45.py` keeps every T, near-T and via its window touched; the clean-up guard reverts what any pass still
+  opens (regress cases `cleanup-guard-near-t-tidy`, `cleanup-guard-near-t-redraw`). *measured, synthetic boards,
+  KiCad 10*
 - **What redraw45 leaves, moving the fixed points clears.** The last odd angles and jogs sat at vias and joints a
   fraction of a millimetre off the 45-degree lines, and at track ends on pads off the router's grid. Moving an
   unlocked via or joint by up to 0.35 mm, or sliding a track end inside its pad, with every move clearance-checked
@@ -219,7 +310,8 @@ Guard rails, each one learned from a failure or a near miss:
   `octi_reroute`) run on a dense 14-layer board proposed 741 edit groups; a guard in front of the apply step passed
   402 and the apply step still reverted 4. Check every edit group, and refuse it when it:
   - changes any net's connectivity (compare each net's connected-item groups before and after the group, revert on
-    any change; the 4 reverted groups were near-T openings, see the lesson above);
+    any change; the 4 reverted groups were near-T openings, see the lesson above; `bdgen/cleanup_guard.py` does
+    this per net, with locked copper, pairs and length groups, "The clean-up guard" above);
   - makes power copper longer or narrower (the first run without this guard raised a rail's DC drop by 0.75 mV);
   - pushes copper into another net's pour, or cuts a pour;
   - makes a corner sharper or adds a U-turn (an audit counts them; a "tidy" that adds them is not tidier);
@@ -260,7 +352,9 @@ Guard rails, each one learned from a failure or a near miss:
   became 12. (measured)
 - **Remove dangling copper one piece at a time and count the opens after each.** KiCad also reports a track as dangling
   when another track joins it in mid-segment. Removing all reported pieces for several rounds opened four connected nets.
-  Split the T-junctions first (a vertex at each), then keep any piece whose removal opens something. (measured)
+  Split the T-junctions first (a vertex at each), then keep any piece whose removal opens something. (measured) The
+  same on another board: supply nets with pours went from 0 to 8 opens. `rm_dangling.py` now runs the clean-up guard
+  after each round and puts back every net that opened (regress case `cleanup-guard-rm-dangling-t`). (measured)
 - **A pour that passes a gate pin can shrink to a hair.** A rule-driven clearance left 0.25 mm of a 3.9 A output pour beside
   the pass FET's gate via, with no DRC finding. Solve the current density of every power pour; the cure was a second
   layer under the source pins with vias in the pads (15.5 to 5.2 A/mm). (measured, simulated copper)
@@ -276,6 +370,85 @@ Guard rails, each one learned from a failure or a near miss:
   spanning tree of its pads before the last routing round. (measured)
 - **Date a simulation by the board file it ran for, not by git.** A re-run with identical numbers leaves no new commit, so
   a check on dates calls it stale for ever. Store the board's SHA-256 with each result and compare that. (measured)
+
+## Lessons from routing the RF lines of an 8-layer RF board (2026-12)
+
+- **Place RF passives in chain order before routing RF.** The block placer treats DC blocks, shunt pads, chokes and
+  0 ohm option links as support parts of their block, so it puts them wherever there is room. On one board a fitted
+  RF link sat 35 mm from its SMP, a driver's shunt pad sat 11 mm from its pin, and the RX lineup ran in reverse.
+  Routed as placed, that leaves open stubs comparable to λ/4 at 2 GHz. Before RF routing: re-orient the inline parts
+  so the chain flows one way, then place each passive against the pads it joins (shunt pad on the line, series part
+  between its two neighbours). Measure the compartment fill first: at 78 % courtyard fill there was no room left for
+  the line corridors, which is a floorplan problem, not a routing one. *measured* (a design repo's
+  RF placement script)
+- **Option links that serve two population variants cannot all be stub-free.** A 0 ohm link whose variant path ends
+  far from the connector (balun output, LNA output) leaves an open branch on the other variant's line, however the
+  link is placed. Decide the variant, or leave that branch unrouted and rework it, and say which in the layout notes.
+  *observed*
+- **No solder mask on GCPW: keep the opening off the pads, and scope the DRC exemption.** A mask opening over line and
+  slots also exposes the neighbouring pins of a fine-pitch part, which removes the mask dam between them. Stop the
+  opening about 0.15 mm short of every pad. The line-to-pour exposure that is left is reported by KiCad as
+  `solder_mask_bridge`. KiCad 10 accepts a scoped rule that marks only that exposure and still reports mask bridges
+  elsewhere: `(rule "rf mask opening" (condition "A.memberOfGroup('rf_route')") (constraint bridged_mask) (severity ignore))`.
+  *measured, KiCad 10*. **Follow-up (same board, owner decision):** with the openings kept off the pads only 10 % of
+  the line length stayed bare, which buys nothing. Mask the GCPW and size it for 50 ohm under mask instead (on 7628
+  0.21 mm: 0.324 mm unmasked read 46.9 ohm under mask; 0.288 mm is 50 ohm masked, 2D field solve). *measured*
+- **pcbnew `Board.Save()` rewrites the `.kicad_pro`** with every default spelled out (hundreds of changed lines, no
+  setting changed). Restore it from Git after a scripted save unless the project settings were meant to change.
+  *observed, KiCad 10*
+- **`CONNECTIVITY_DATA.GetConnectedPads(pad)` returned nothing** for pads joined by tracks (KiCad 10 Python), while
+  `GetConnectedItems(pad)` returned them. Check a net's completeness with `GetConnectedItems` and the pad keys, not
+  with `GetConnectedPads`. The DRC JSON also caps `unconnected_items` near 500, so before-and-after counts from it
+  can look equal; use `GetUnconnectedCount()`. *measured, KiCad 10*
+- **A standalone `ZONE_FILLER` on a board saved outside its project folder ignores the project's custom rules.** Here
+  the board-edge rule was missed, and the planes were filled to the edge. Refill only the zones the script added
+  (fence vias of the plane's own net need no plane refill), or run from the folder that holds the `.kicad_dru`.
+  *observed*
+
+## Lessons from the second RF pass on the same board (2026-12)
+
+- **pcbnew: detach, then `Delete`, never `Remove`, when a script clears its own items.** `BOARD.Remove(item)` on the
+  members of a group (tracks, vias, zones, shapes) left the board object unusable in KiCad 10: the next
+  `GetTracks()` failed with `'SwigPyObject' object is not iterable`. It happened only once other modules (numpy and the
+  script's own) were imported, so a bare test passed. `group.RemoveItem(item)` and then `board.Delete(item)` works.
+  *measured, KiCad 10*
+- **Use the pcbnew layer constants, never layer numbers.** In KiCad 10 `B_Cu` is 2, not 31. A free-space map built
+  with layer 31 showed the whole bottom side empty; the real bottom was full of decoupling. *measured, KiCad 10*
+- **A courtyard-only placement check is not enough once the board has copper.** A part placed by search landed its pads
+  on the owner's vias and in the SMP edge-launch notches (the notches are `Edge.Cuts` drawn inside the connector
+  footprints, not on the board outline). Test every candidate's pads against other nets' vias, same-side tracks, and
+  every `Edge.Cuts` shape on the board and in footprints, with the edge rule. A rasterised copper map with an integral
+  image keeps the test cheap. Also check the floorplan's bottom keep-outs: one reached 2 mm past the can wall. *measured*
+- **Orient detector and other RF-input ICs toward their source before anyone hand-routes their outputs.** A dual
+  detector faced its coupler across a 1.1 mm gap with its inputs on that side; turning it so the inputs faced the free
+  strip would have fixed the layout, but its output pins already carried the owner's hand-routing, so it could not move.
+  *observed*
+- **A directional coupler's tap side can often be flipped by feeding it from the other end**, if the data sheet allows
+  it (TTM X4C20L1-20G "Configuration-2": pin 6 input, pin 4 coupled, pin 3 isolated). Turning the part 180 degrees then
+  puts the taps on the side of the detector, and the line on the other. *reference (TTM Rev B p2)*
+- **A BGA-to-BGA bus keeps its across-bus order from end to end: sort both ends the same way.** Project each pair's
+  centroid on the axis across the bus, at both parts, and match ascending to ascending. A scratch test that sorted one
+  end in reverse laid an outer-row plan out backwards and reported conflicts that came from the test. Count the
+  pair-order inversions before routing (80 of 120 on the FPGA placer's plan, 5 on the board-aware plan). *measured*
+- **One stripline layer does not carry 16 LVDS pairs out of an AD9361 (BC-144, 0.8 mm).** Its LVDS balls sit up to
+  five rows deep. With the FPGA side fixed (all pairs on the outer rows, row A escaping on L1), 27 of 32 nets still
+  conflicted round the AD9361 on L3 alone. Plan two stripline layers (or via-in-pad) for that bus from the stack-up
+  stage. *measured (negotiated-congestion router, 10 iterations)*
+- **Carry schematic net changes onto a routed board pad by pad, with the fan-out.** When the board can no longer be
+  rebuilt (hand-routing on it) and the schematic sits in another project folder, set each pad to its netlist net and
+  move the stub and via that reach no other pad with it; report any real route instead of renaming it (a design
+  repo's net-sync script). Compare SWIG objects by key or UUID, never with `is`. *measured*
+- **BGA escape stubs made in a batch must see each other.** An escape search that only adds its vias and L1 stubs to
+  the board after all sites are chosen lets neighbouring stubs cross, and one that checks a stub against pads only
+  lets it run into existing tracks. Add each escape to the board as soon as it is chosen, and test the stub segment
+  against tracks and vias too. Route the layer holding a ball with no fan-out via first: the other layer's copper can
+  leave it no escape site. *measured (a design repo's LVDS router, 5 DRC errors before, 0 after)*
+- **Interior LVDS balls need their fan-out vias aimed at the bus.** With the AD9361's LVDS fan-out vias pointing in
+  four directions (a generic quadrant fan-out), the routes collided next to the balls on both stripline layers while
+  the rest of the bus was clean. Aim those vias toward the side the bus leaves from before routing. *observed*
+- **A part whose only copper is pin-to-pin straps can be moved with them.** Moving a part that carries someone's
+  hand-routing is usually off limits, but straps with both ends on the part's own pads move with their pads, so the
+  owner's work is kept as drawn. *measured*
 
 ## Lessons from tidying the bundled example after the route stage (2026-12-30)
 

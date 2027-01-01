@@ -634,6 +634,8 @@ def check(session, min_severity: str = "info", rule: str = "",
     try:
         stack, _rows, _esc = _stackup_for(d, module)
         ctx["stackup"] = stack
+        # the via and track geometry layout.routability escapes BGAs at
+        ctx["escape"] = _esc
     except Exception:
         pass
     if "layout_ctx" not in ctx and module:
@@ -863,7 +865,7 @@ def _drc_summary(kicad_pcb, pcb_path: str, sch_path: str) -> dict:
     # (a value, a do-not-populate mark) as a warning, and the error-only
     # report shows none
     res = kicad_pcb.drc(pcb_path, schematic=sch_path, severity="all")
-    out = {"returncode": res["returncode"],
+    out = {"returncode": res["returncode"], "tool": res.get("tool", "kicad"),
            "stdout": res["stdout"].strip()[-300:]}
     if res.get("report") and os.path.isfile(res["report"]):
         with open(res["report"], encoding="utf-8") as fh:
@@ -883,7 +885,7 @@ def _drc_summary(kicad_pcb, pcb_path: str, sch_path: str) -> dict:
 
 def _erc_summary(kicad, sch_path: str) -> dict:
     res = kicad.erc(sch_path)
-    out = {"returncode": res["returncode"],
+    out = {"returncode": res["returncode"], "tool": res.get("tool", "kicad"),
            "stdout": res["stdout"].strip()[-400:],
            "stderr": res["stderr"].strip()[-400:]}
     if res.get("report") and os.path.isfile(res["report"]):

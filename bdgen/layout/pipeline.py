@@ -125,7 +125,9 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
         joint_moves: bool = True, incremental_gate: bool = True,
         spread0: float = None, floorplan: bool = None,
         backside_bga_pads: int = DEFAULT_BACKSIDE_BGA_PADS,
-        stack=None, route_options: dict = None) -> tuple:
+        stack=None, route_options: dict = None,
+        route_weight: float = None, route_rules=None,
+        route_field_options: dict = None) -> tuple:
     """Run the flow.  Returns ``(Layout, LayoutContext, CompGraph, Partition)``.
 
     ``stop_after`` is one of ``cluster``, ``seed``, ``global``, ``legal``,
@@ -159,6 +161,15 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
     every acceptance with the full ruleset; it changes how fast the gate is,
     not what it decides. Pass ``False`` to either to reproduce the flow before
     them.
+
+    ``route_weight`` (> 0) makes the routability estimate's overflow a
+    placement objective (:mod:`bdgen.layout.routefield`) in the global placer
+    and the legaliser; ``None`` reads the spec's ``routability:
+    placement_weight`` (default 0, off). ``route_rules`` is the routing
+    resource (:class:`bdgen.layout.routability.Rules`); without it the
+    signal layers come from ``stack`` and the geometry from the spec's
+    ``routability: rules``. ``route_field_options`` are
+    :data:`bdgen.layout.routefield.DEFAULTS` overrides.
     """
     stages = ("cluster", "seed", "global", "legal", "constraints", "route")
     if stop_after not in stages:
@@ -323,6 +334,47 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
         layout.provenance["floorplan"] = _fp.as_dict()
         per_stage["floorplan"] = round(time.time() - t, 2)
 
+    # Placement contracts (bdgen.layout.contracts): envelope keepouts for the
+    # legaliser's containment, unpacked regions into the region term. After the
+    # floorplan, because a declared region overrides the floorplan's for its
+    # parts; the contract cost itself reads `ctx.constraints`.
+    if constraints is not None:
+        from bdgen.layout import contracts as contracts_mod
+        _ci = contracts_mod.attach(ctx, constraints)
+        if _ci.get("contracts") or _ci.get("region_parts"):
+            layout.provenance["contracts"] = _ci
+
+    # Routability as an objective (bdgen.layout.routefield): off unless the
+    # caller or the spec turns it on, so every existing flow is unchanged.
+    sec = dict(getattr(constraints, "routability", {}) or {}) \
+        if constraints is not None else {}
+    if route_weight is None:
+        route_weight = float(sec.get("placement_weight", 0.0) or 0.0)
+    if route_weight > 0:
+        from bdgen.layout import routability as ra_mod
+        from bdgen.layout import routefield as rf_mod
+        rules = route_rules
+        if rules is None:
+            rk = dict(sec.get("rules", {}) or {})
+            for k in ("p_layer_change", "short_mm"):
+                if k in sec:
+                    rk[k] = sec[k]
+            geom = {k: v for k, v in rk.items() if k in ra_mod.GEOMETRY_KEYS}
+            rest = {k: v for k, v in rk.items()
+                    if k not in ra_mod.GEOMETRY_KEYS}
+            rules = (ra_mod.Rules.from_stack(stack, geom, **rest)
+                     if stack is not None else ra_mod.Rules(**geom, **rest))
+        ctx.route_field = rf_mod.Field(
+            ctx, rules, cons=constraints,
+            cell_mm=sec.get("cell_mm", 2.5),
+            escape={k: sec[k] for k in ra_mod.ESCAPE_DEFAULTS if k in sec},
+            **(route_field_options or {}))
+        weights = copy.copy(weights or K.Weights())
+        weights.route = float(route_weight)
+        layout.provenance["route_objective"] = {
+            "weight": float(route_weight), "rules": rules.as_dict(),
+            "options": dict(ctx.route_field.opt)}
+
     if want == 1:
         return _finish(layout, per_stage, t0, ctx, graph, part)
 
@@ -352,7 +404,7 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
                    for md in getattr(constraints, "matched", ())] \
         if constraints is not None else []
     layout.provenance["matched_sets"] = len(ctx.matched)
-    ctx.between = [(bt.ref, bt.a, bt.b, bt.bias)
+    ctx.between = [(bt.ref, bt.a, bt.b, bt.band())
                    for bt in getattr(constraints, "between", ())] \
         if constraints is not None else []
     layout.provenance["between_constraints"] = len(ctx.between)
@@ -365,6 +417,18 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
 
     # -- 4. legalise -----------------------------------------------------
     t = time.time()
+    # Declared bus corridors become keepouts for the legaliser, at the end
+    # parts' global positions (bdgen.layout.contracts.corridor_keepouts).
+    if constraints is not None and getattr(constraints, "corridors", None):
+        from bdgen.layout import contracts as contracts_mod
+        _ck = contracts_mod.corridor_keepouts(ctx, constraints, layout)
+        if _ck:
+            ctx.keepouts = tuple(getattr(ctx, "keepouts", ()) or ()) \
+                + tuple(_ck)
+            layout.provenance["corridor_keepouts"] = [
+                (k.name, [round(v, 3) for v in (k.box.x0, k.box.y0,
+                                                k.box.x1, k.box.y1)])
+                for k in _ck]
     legalize_mod.legalize(ctx, layout, clearance=clearance, weights=weights)
     per_stage["legalize"] = round(time.time() - t, 2)
 
@@ -417,8 +481,13 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
                 # It is charged per accepted move, and the pipeline had become
                 # slow enough that a placement export stopped finishing.
                 from bdgen.rules import RuleSet
+                from bdgen.layout.incremental import WARNING_ONLY
+                # ... and not the warning-only ones: the gate counts errors,
+                # and layout.routability alone costs a fraction of a second
+                # per full run, which the gate pays per accepted move.
                 rs = RuleSet([r for r in standard_ruleset().rules
-                              if r.id.startswith("layout.")])
+                              if r.id.startswith("layout.")
+                              and r.id not in WARNING_ONLY])
             if enforce_constraints:
                 feas.enforce(ctx, layout, constraints,
                              design=design, ruleset=rs,
@@ -465,6 +534,21 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
             "%d decoupling capacitor(s) moved to the back of the board, for "
             "%s" % (n, ", ".join("%s (%d)" % kv for kv in sorted(_bs.items()))))
 
+    # -- routability relief on the final placement ----------------------
+    # Stage 5, the overlap rescue and the backside move above are not
+    # routability-aware, so with the objective on, small unconstrained parts
+    # standing where routing runs short get one last chance to step aside
+    # (legalize._route_relief), kept only if no layout rule gains an error.
+    if getattr(ctx, "route_field", None) is not None and want >= 4:
+        t = time.time()
+        try:
+            layout.provenance["route_relief_final"] = _final_relief(
+                design, ctx, layout, constraints, weights)
+        except Exception as exc:      # a relief must never break the flow
+            layout.provenance["route_relief_error"] = "%s: %s" % (
+                type(exc).__name__, exc)
+        per_stage["route_relief"] = round(time.time() - t, 2)
+
     if want >= 5:
         t = time.time()
         route_stage(ctx, layout, stack, constraints=constraints,
@@ -472,6 +556,53 @@ def run(design, board: Board = None, *, algorithm: str = "auto",
         per_stage["route"] = round(time.time() - t, 2)
 
     return _finish(layout, per_stage, t0, ctx, graph, part)
+
+
+def _final_relief(design, ctx, layout, constraints, weights) -> dict:
+    """``legalize._route_relief`` on the finished placement, gated.
+
+    Parts a declared constraint or an edge group names are left alone; the
+    result is kept only if no ``layout.*`` error rule reports more errors
+    than before (the rules stage 5's gate runs).
+    """
+    from collections import Counter
+    from bdgen.layout import feasibility as feas
+    from bdgen.layout.incremental import WARNING_ONLY
+    from bdgen.rules import RuleSet, standard_ruleset
+    field = ctx.route_field
+    rw = float(weights.route) * float(field.opt.get("legalize_scale", 1.0))
+    skip = set()
+    if constraints is not None:
+        skip = feas._constrained_refs(constraints)
+        for g in getattr(constraints, "edge_groups", ()) or ():
+            skip.update(getattr(g, "refs", ()) or ())
+    rs = RuleSet([r for r in standard_ruleset().rules
+                  if r.id.startswith("layout.") and r.id not in WARNING_ONLY])
+
+    def errors():
+        rep = rs.run(design, {"layout": layout, "layout_ctx": ctx,
+                              "constraints": constraints})
+        return Counter(v.rule for v in rep.errors)
+
+    before = errors()
+    keep = copy.deepcopy(layout.placements)
+    st = K.PlacementState(ctx, layout)
+    field.refresh(st)
+    cost0 = field.rep.cost()
+    out = legalize_mod._route_relief(
+        st, ctx.board, legalize_mod.DEFAULT_CLEARANCE_MM, (field, rw),
+        skip=skip)
+    st.store(layout)
+    after = errors()
+    worse = sorted(r for r in after if after[r] > before.get(r, 0))
+    if worse:
+        layout.placements = keep
+        out["reverted"] = worse
+    else:
+        _refresh_metrics(ctx, layout, weights)
+        field.refresh(K.PlacementState(ctx, layout))
+        out["estimate_cost"] = [round(cost0, 4), round(field.rep.cost(), 4)]
+    return out
 
 
 # --------------------------------------------------------------------------

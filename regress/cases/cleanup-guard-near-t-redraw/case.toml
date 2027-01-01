@@ -1,0 +1,5 @@
+id = "cleanup-guard-near-t-redraw"
+origin = "knowledge/routing_practice.md (tidy passes open T junctions). Reproduced on a synthetic board, KiCad 10, 2026-12-30: redraw45 and octi_reroute re-drew an odd-angle segment with a branch ending exactly on its middle and left the branch's pad open."
+description = "redraw45 and octi_reroute walk chains from end to end and did not see a T on a chain's middle; the re-drawn window missed the branch. The guard must revert the net; redraw45 now keeps every T, near-T and via its window touched (tests/test_cleanup_guard.py)."
+run = "python -I check.py"
+expect_exit = 0

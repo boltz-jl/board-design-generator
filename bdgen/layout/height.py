@@ -39,12 +39,22 @@ import re
 #: this family is allowed to be"), not a measurement of any one part.
 PACKAGE_HEIGHTS = (
     # passives
-    (r"C_0201|R_0201", 0.35, "0201 chip max height"),
-    (r"C_0402|R_0402", 0.50, "0402 chip max height"),
-    (r"C_0603|R_0603", 0.55, "0603 chip max height"),
-    (r"C_0805|R_0805", 0.70, "0805 chip max height"),
-    (r"C_1206|R_1206", 0.70, "1206 chip max height"),
-    (r"C_1210|R_1210", 0.70, "1210 chip max height"),
+    # ceramic capacitors first: an MLCC is as thick as its capacitance needs, far above a resistor of the same case
+    # (Murata GRM/GCM thickness codes: 5 = 0.5, 8 = 0.8, B = 1.25, C = 1.6, E = 2.5 mm nominal; + 0.2 mm allowance
+    # on the larger cases). The resistor row kept 0.70 mm for 1206 and 1210, which put 2.5 mm capacitors under
+    # a 2.0 mm bottom-side limit on a private board.
+    (r"C_0201", 0.35, "0201 MLCC max height"),
+    (r"C_0402", 0.55, "0402 MLCC: 0.5 mm nominal + 0.05"),
+    (r"C_0603", 0.90, "0603 MLCC: 0.8 mm nominal + 0.1"),
+    (r"C_0805", 1.45, "0805 MLCC: up to 1.25 mm nominal + 0.2"),
+    (r"C_1206", 1.80, "1206 MLCC: up to 1.6 mm nominal + 0.2"),
+    (r"C_1210|C_1812", 2.70, "1210/1812 MLCC: up to 2.5 mm nominal + 0.2"),
+    (r"R_0201", 0.35, "0201 chip resistor max height"),
+    (r"R_0402", 0.50, "0402 chip resistor max height"),
+    (r"R_0603", 0.55, "0603 chip resistor max height"),
+    (r"R_0805", 0.70, "0805 chip resistor max height"),
+    (r"R_1206", 0.70, "1206 chip resistor max height"),
+    (r"R_1210", 0.70, "1210 chip resistor max height"),
     (r"CP_Elec|CP_Alum|Aluminum.*Capacitor", 12.0,
      "generic radial electrolytic; wide real range, verify for tall cases"),
     (r"CP_Tant|Tantalum", 2.2, "SMD tantalum, generic nominal"),
@@ -88,7 +98,12 @@ PACKAGE_HEIGHTS = (
     (r"USB_A_", 11.0, "full-size USB-A receptacle, generic nominal"),
     (r"USB.*Micro|USB.*Mini", 3.0, "generic micro/mini USB connector"),
     (r"RJ45|Modular", 13.0, "generic RJ45/modular jack, often has a magnetics module"),
-    (r"SMA", 5.0, "generic SMA edge/board connector"),
+    # anchored to the start of the footprint name: a bare "SMA" also matches
+    # Diode_SMD:D_SMA (DO-214AC, about 2.4 mm), which then read 5.0 mm
+    (r"(?:^|:)SMA[_-]", 5.0, "generic SMA edge/board connector"),
+    # DO-214 diode packages (SMA = DO-214AC, SMB = AA, SMC = AB): body up to
+    # about 2.44 mm (SMA/SMB) and 2.62 mm (SMC) in common data sheets
+    (r"(?:^|:)D_SM[ABC](?:_|$)", 2.6, "DO-214AA/AB/AC diode, generic maximum"),
     (r"microSD|Connector_Card", 1.4, "generic empty card-socket housing"),
     (r"SW_Push|Switch.*SMD|Switch.*THT", 5.0, "generic pushbutton switch"),
 

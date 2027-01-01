@@ -211,8 +211,16 @@ class DecapDistance(Rule):
         layout, lctx = _layout(ctx)
         if layout is None or lctx is None:
             return
+        # A pair the design declares as a decoupling contract is judged by
+        # ``layout.decoupling`` against its declared distance and pin; one
+        # home for that fact, so the guideline does not judge it again.
+        declared = {(c.cap, c.part) for c in getattr(
+            ctx.get("constraints"), "critical", ()) or ()
+            if type(c).__name__ == "Decoupling"}
 
         for cap_ref, owner in _pipeline.ownership_pairs(design):
+            if (cap_ref, owner) in declared:
+                continue
             inst = design.instances.get(cap_ref)
             if inst is None or not is_capacitor(inst):
                 continue        # decoupling ownership only; SET/ILIM-style

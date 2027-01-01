@@ -1,5 +1,9 @@
 """Congestion estimate for a placement, before anything is routed.
 
+Superseded for use by :mod:`bdgen.layout.routability`, which counts supply
+(pads, vias, pours) instead of modelling it from area and adds BGA escape and
+a via budget; this module stays as the record D-075 refers to.
+
 The placement objective has terms for wirelength, overlap, board containment
 and bin density. It has none for **routability** -- how much routing demand
 crosses each region against how much channel that region has -- and the cost

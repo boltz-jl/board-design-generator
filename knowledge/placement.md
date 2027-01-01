@@ -279,3 +279,121 @@ deliberately left to the placer. Finding this by routing cost a full routing run
   parts) instead of re-deriving its arithmetic, apply the rule's own output caps to the totals, run unknown rules
   in full, and confirm every acceptance with the full check. Result: 3 ms against 430 ms per call, identical
   error counts on 500 random moves over 5 seeds. *measured*
+
+## Placement tools: height table, owners, pictures (a private RF board, 2026-12)
+
+- **Height-table patterns match anywhere in the footprint name: anchor them.** The connector row `SMA` also
+  matched `Diode_SMD:D_SMA` (a DO-214AC diode), so every SMA-package diode read 5.0 mm instead of 2.44 mm, enough
+  to keep it out of a low-height area it fits. The pattern in `bdgen/layout/height.py` is now anchored to the start of the
+  footprint name (`(?:^|:)SMA[_-]`), with a test; an SMA diode now reads "unknown" (0.0, flagged) until a
+  design declares its `height_mm`. When adding a row, try it against the KiCad libraries' names
+  (diodes, fuses and inductors reuse connector and size words) and declare `height_mm` for parts that matter.
+  *measured*
+- **Check `decouples` owners against the nets.** A generator carried owners over from an earlier netlist, and
+  block placement took them as given: a part whose owner it shares no net with is pulled next to the wrong IC,
+  and its pin distance is measured to a pin it does not serve. `place_blocks` now reports these in
+  `BlockReport.owner_mismatch` (owner not in the design, or no shared non-ground net) and counts them in the
+  summary; treat any as a finding. Prefer owners resolved from the nets (`bdgen.builder.resolve_ownership`,
+  `blocks.assign_owners`) over hand-written ones. *observed*
+- **Rasterise placement SVGs without a browser on Windows.** Headless Edge (`msedge --headless --screenshot`)
+  exited without writing a PNG on one Windows machine, while it worked on another. The SVGs `render_svg` writes
+  use only rectangles, circles, lines and text, which a short PIL rasteriser (Pillow ships with KiCad's Python)
+  draws reliably. Check that the PNG exists and is not empty after any rendering step. *observed*
+
+## Placement contracts: declared intent, one measurement (board-design-generator, 2026-12)
+
+- **State placement intent as a contract with one measurement, used by the rule, the cost and the repair.**
+  Clusters, typed critical proximity (decoupling at a pin, ESD first at its connector, crystal path and guard,
+  analogue against named aggressors), 3D envelopes, height-limited regions and matched groups are declared in the
+  requirements YAML (`bdgen/layout/contracts.py`, section list in `bdgen/layout/spec.py`). Each contract's
+  `findings()` gives the excess over its bound; `layout.*` rules report it, `cost.contract_cost` sums it for the
+  global placer and the legaliser, and stage 5 scores and gates moves with it. On an 18-part test design the
+  gated per-part repair cleared a broken analogue separation, crystal path and decoupling distance, each in
+  under 0.4 s. *measured, tests/test_contracts.py, 2026-12*
+- **On a tie the repair moves whichever part sorts first, and that can be the IC.** A decoupling contract gives
+  the capacitor and the IC the same excess; the worst-first ranking breaks the tie by reference, so it moved the
+  QFN to its capacitor (and displaced a part) instead of the capacitor to the QFN. Declare the cap's owner as
+  locked or anchored when the IC's position matters, until the ranking prefers the cheaper part (TODO).
+  *observed, test design, 2026-12*
+- **The repair lattice cannot meet a fine alignment or a mirror rotation.** It searches a 1 mm lattice at 0 and 90
+  degrees, so a row tolerance of 0.05 mm or a mirror pair that needs 180 degrees stays reported. Set rotations
+  for matched groups by hand (or with `fit_part`) and let the rule confirm them. *observed, same*
+
+
+## Routability as a placement objective (board-design-generator, 2026-12)
+
+- **On a dense board the routing problem is concentration, not size; measure where, before placing.** A
+  dense 8-layer board placed with no routability check ended with 56 % of its routing overflow in one area,
+  round two BGAs joined by a 16-pair bus that 18 control nets had to cross, plus clusters of single-gate logic
+  and power parts whose support parts were packed under their ICs; total routing demand was about 12 % of
+  capacity. Moving passives and adding fan-outs after placement closed little. Declare the bus's room
+  (`corridors:`), check each IC's escape budget (`layout.escape_budget`) and turn the routability objective
+  on (`routability: placement_weight`) before the first placement. *observed, a private board, 2026-12*
+- **The objective: a frozen price field from the routability estimate, refreshed, with incremental commits.**
+  `bdgen/layout/routefield.py` runs the full estimate every 10 global-placer iterations (about 0.25 s on a
+  470-part board) and turns it into per-cell congestion and via prices; the placer descends price-weighted
+  RUDY demand of each MST edge (exact box integrals from a summed-area table), the price under each pad
+  (plane-net SMD pads pay the via price) and a push on parts crowding an IC short of escape sites. The
+  legaliser scores candidates by the moved part alone (`Field.part_cost`, checked equal to the change in the
+  full energy) and, after each accepted move, updates via need and RUDY demand in the cells that part's pads
+  and edges touch (`Field.commit`, checked equal to a fresh estimate). *measured, tests/test_routable_placement.py*
+- **Without the incremental commit, legaliser relief herds.** With prices frozen for a whole pass, 253 parts
+  stepped off hot cells into the same cool neighbours: the field's own energy fell while the estimate's cost
+  rose (0.368 to 0.373). Re-pricing after every move fixed it. *measured, bundled example, seed 2, 2026-12*
+- **Keep the legaliser's share of the weight small, and never let a routability pass pull parts closer.** At
+  the placer's full weight the legaliser traded distance for price so freely that legalisation grew HPWL by
+  15 % (2 % without); at a quarter it grew 1 to 3 %. A relief pass scored as wirelength plus parent distance
+  plus price moved support parts *towards* their parents where that was cheap, and the pull-to-parents step,
+  when it scored every ring position instead of the first legal one, found closer spots: both packed
+  decoupling tighter (median part-to-pin distance down by a fifth to a third) and raised the via overflow.
+  A relief move must lower the price; the pull keeps its candidate and only refuses a dearer spot.
+  *measured, bundled example, 2026-12*
+- **Measured on the bundled example (470 parts, 4 signal layers), weight 1 against off, full flow to stage
+  5, 3 seeds**, scored by the estimate at 2.5 mm / 0.05 mm:
+
+  | seed | estimate cost | via overflow | congestion overflow, mm | HPWL, mm | layout errors |
+  |---|---|---|---|---|---|
+  | 0 | 0.326 to 0.292 | 289 to 231 | 38 to 43 | 12 331 to 12 477 (+1.2 %) | 1 to 3 |
+  | 1 | 0.323 to 0.303 | 286 to 252 | 31 to 11 | 12 592 to 12 226 (-2.9 %) | 3 to 0 |
+  | 2 | 0.336 to 0.336 | 308 to 298 | 28 to 76 | 12 565 to 12 127 (-3.5 %) | 2 to 2 |
+
+  Mean cost -5.5 %, via overflow -11.5 %, HPWL -1.8 %; congestion overflow rose on the mean (+33 %), all of it
+  one seed's single cell with almost no supply (peak ratio 106), which the capped congestion price does not
+  weigh by its size. 10 to 25 s more per run (about 20 full estimates). At weight 2 the cost fell more on average (-4 % with an older
+  legaliser) but HPWL rose 5 %. The board's BGA term is unchanged by placement (it depends on the package and
+  the layers). Gains are on the estimate, which is also the objective: routing completion has not been
+  measured (TODO). *measured, 2026-12*
+- **Single runs of this placer are chaotic; compare over seeds.** The same change moved one seed's cost by
+  -10 % and another's by +10 % in early versions; HPWL moves by 3 % between seeds of one configuration.
+  *measured, same*
+
+## Block placement of a whole board: owners, fixed parts, heights (a private 14-layer board, 2027-01)
+
+First block placement of a 573-part board (SoC BGA, three DDR4, edge connectors, a card slot, 95.9 x 90.2 mm,
+two sides). Three inputs decided the result more than the floorplan did.
+
+- **Give each decoupling capacitor to the part it decouples, not to the rail's regulator.** `BoardBuilder.capacitor`
+  without `owner=` records the rail's source as the owner. A design that declares its rails first and then adds
+  each load's decoupling after the load therefore gives every SoC, memory and clock capacitor to a regulator, and
+  the block placer dutifully puts them next to the regulator. Passing the load as `owner=` (here: the IC placed
+  just before the capacitor when that IC has a pin on the capacitor's net, else the rail's source) took the
+  support-part-to-pin median from 6.1 to 2.6 mm and the 90th percentile from 53 to 15 mm, with the same
+  floorplan. Check `rep.pin_distance` grouped by owner: a regulator owning dozens of capacitors on a rail with a
+  large load is this mistake. Watch loops: capacitors added after a loop that places several identical parts all
+  go to the last one unless the owner is passed per part. *measured, a private design, 2027-01*
+- **Declare fixed parts as block members too.** `BlockPlan.fixed` places a part; it does not give it a block. Its
+  support parts then have no block to follow and end in `rep.unassigned`, placed wherever there is room (77
+  unassigned, terminations and ESD up to 50 mm from their connector). Name every fixed part in a block's `main` or
+  `refs` as well (the placer skips fixed parts when it places a block), and give connectors a small support block
+  on the other side behind them. Unassigned went from 77 to 3. *measured, same*
+- **Check the height of every part that must stay off a height-limited side.** The package table gave 1206 and
+  1210 capacitors the resistor height (0.70 mm), so 2.5 mm MLCCs were allowed under a 2.0 mm bottom-side limit;
+  fixed in `bdgen/layout/height.py` (capacitor rows by Murata thickness code). Tantalum and polymer bodies vary
+  more than any table: declare them (`attributes["height_mm"]`). *measured, same*
+- **A through-hole fixed part blocks the other side.** Add a keep-out on the other side over its courtyard (stack
+  and board-to-board connectors, through-board-tail edge connectors), or the placer puts support parts on its
+  pins. *observed, same*
+- **Silk, last.** On a board this dense an 0402 reference has no room beside its part: hiding the silk reference of
+  0402 parts (the fabrication layer keeps it) removed 111 silk overlaps and the edge findings; an edge connector
+  footprint whose silk runs exactly to the board edge fails KiCad's silk-to-edge check, so stop it short.
+  *measured, same*

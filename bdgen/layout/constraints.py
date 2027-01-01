@@ -299,6 +299,15 @@ class Between:
     max_mm: float = 5.0
     bias: float = 0.5
     note: str = ""
+    #: ``(lo, hi)``: the admissible band along the segment, as fractions from
+    #: ``a`` (0) to ``b`` (1), overriding ``bias``. A series terminator at the
+    #: driver is ``(0.0, 0.2)``: on the path, within its first fifth.
+    fraction: tuple = None
+
+    def band(self):
+        """What the cost model takes as the band: ``fraction`` when declared,
+        else ``bias`` (see :func:`bdgen.layout.cost.between_band`)."""
+        return tuple(self.fraction) if self.fraction else self.bias
 
 
 @dataclass
@@ -342,6 +351,16 @@ class Region:
     y1: float
     rotation: float = 0.0
     note: str = ""
+    #: True (the default, and the only behaviour before): the members are a
+    #: mechanical arrangement, packed down the region's long axis and locked by
+    #: the seed stage. False: a functional region -- the members stay free and
+    #: are only held inside it (the region cost term, ``layout.region``).
+    pack: bool = True
+    #: board-level height limit inside the region, mm (``layout.height_limit``);
+    #: None: no limit
+    max_height_mm: float = None
+    #: side the height limit applies to: top, bottom or both
+    side: str = "both"
 
     def box(self, board):
         u = board.usable
@@ -404,11 +423,22 @@ class LayoutConstraints:
     matched: list = field(default_factory=list)
     between: list = field(default_factory=list)
     regions: list = field(default_factory=list)
+    #: placement contracts (:mod:`bdgen.layout.contracts`): clusters, typed
+    #: critical proximity (decoupling, esd, crystal, analog), 3D envelopes and
+    #: matched groups; bus corridors kept clear of parts
+    clusters: list = field(default_factory=list)
+    critical: list = field(default_factory=list)
+    envelopes: list = field(default_factory=list)
+    matched_groups: list = field(default_factory=list)
+    corridors: list = field(default_factory=list)
     #: ``{net name or net class: weight}``, merged over
     #: ``cost.DEFAULT_NET_WEIGHTS``.  How much a millimetre costs on that net.
     net_weights: dict = field(default_factory=dict)
     #: routing rules: extra pairs, length-match groups, skew tolerances
     routing: RoutingRules = field(default_factory=RoutingRules)
+    #: thresholds and geometry of the routability estimate (rule
+    #: ``layout.routability``); empty: the module's defaults
+    routability: dict = field(default_factory=dict)
     notes: str = ""
 
     # -- lookup -----------------------------------------------------------
@@ -417,6 +447,14 @@ class LayoutConstraints:
             if g.name == name:
                 return g
         raise KeyError("no edge group %r" % name)
+
+    def region_members(self, reg) -> tuple:
+        """A region's parts: its own ``refs`` and those of every cluster naming it."""
+        out = list(reg.refs)
+        for cl in getattr(self, "clusters", ()) or ():
+            if cl.region == reg.name:
+                out += [r for r in cl.refs if r not in out]
+        return tuple(out)
 
     def members(self, ctx, g: EdgeGroup) -> list:
         """Resolve a group's membership against a design."""
@@ -682,6 +720,8 @@ def plan(ctx, cons: LayoutConstraints) -> tuple:
         problems += probs
 
     for reg in cons.regions:
+        if not getattr(reg, "pack", True):
+            continue            # a functional region holds free parts, see Region.pack
         got, probs = plan_region(ctx, reg)
         out.update(got)
         problems += probs

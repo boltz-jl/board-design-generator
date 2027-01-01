@@ -9,6 +9,8 @@
     bdgen export DESIGN_MODULE [--formats netlist,schematic,erc,bom,pdf]
     bdgen tool NAME [key=value ...]        # raw JSON tool surface
     bdgen tools                            # list the tool surface
+    bdgen routability PCB [--png OUT] [--json OUT] [--drc DRC.json]
+                                           # BGA escape, congestion, via budget
 """
 from __future__ import annotations
 
@@ -101,7 +103,18 @@ def main(argv=None) -> int:
                    help="layout requirements YAML whose routing: section "
                         "the practice rules check (skew, gaps, groups)")
 
+    # `routability` estimates, from a placement alone, where routing will
+    # run short: BGA escape per ring, a congestion map, a via budget.
+    p = sub.add_parser("routability",
+                       help="routability estimate of a placed board or a "
+                            "design's placement (bdgen/layout/routability.py)")
+    from bdgen.layout import routability as _routability
+    _routability.add_arguments(p)
+
     a = ap.parse_args(argv)
+
+    if a.cmd == "routability":
+        return _routability.run_cli(a)
 
     if a.cmd == "verify":
         from bdgen import verify as verify_mod

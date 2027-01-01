@@ -1,3 +1,4 @@
+<!-- doc: title="The design document" status=current date=2027-01-01 owner=boltz-jl -->
 # The design document
 
 - **One document describes the baseline design: what will be built, as decided.** No history, no superseded
@@ -30,6 +31,14 @@
   project keeps its documents. Render the PDF and look at the pages before sending it.
 - **Gate.** Stages 4 and 8 carry a signoff gate on the design document: every applicable checklist item has a
   chapter with a result. *Added 2026-11.*
+- **Tie results, plots and quoted numbers to their inputs by hash, and check it in the gate.** Store with each result
+  the SHA-256 of the scripts and board files it came from (Python inputs by their syntax tree, so that a comment does
+  not ask for a new run); with the PDF, every file the build read; and for each key figure a pattern that finds it in
+  the result file and the sentence that must quote it. On a private design with dozens of results and quoted numbers this
+  caught 0.1 K shifts in quoted temperatures after a re-run, which nobody would have read again. *measured, 2026-12*
+- **Build in the order of the data: simulate, plot, build, check.** A post-layout stage that runs again rewrites its
+  waveform files, so plots drawn before it are stale although every number is the same. Redraw all plots, not only
+  those of the changed analysis, then build the document, then run the document gate. *measured, same*
 - **Never quote a gate's pass string anywhere else in a signed file.** Signoff gates match a substring, so a
   sentence such as 'the gate needs "Result: pass"' passes the gate by itself. Refer to "the coverage line" or
   "the verdict line" instead. *Observed, a private design, 2026-11: the design document's gate passed on a

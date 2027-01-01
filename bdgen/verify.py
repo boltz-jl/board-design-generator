@@ -468,8 +468,8 @@ def verify_board(pcb_path: str, waivers=(), *, schematic: str = "",
                           report_path=err_path, severity="error")
     res_a = kicad_pcb.drc(pcb_path, schematic=schematic,
                           report_path=all_path, severity="all")
-    v.notes.append("drc error rc=%s, all rc=%s"
-                   % (res_e.get("returncode"), res_a.get("returncode")))
+    v.notes.append("drc error rc=%s, all rc=%s (%s)"
+                   % (res_e.get("returncode"), res_a.get("returncode"), res_a.get("tool", "kicad")))
 
     rep_e = json.load(open(err_path, encoding="utf-8"))
     rep_a = json.load(open(all_path, encoding="utf-8"))

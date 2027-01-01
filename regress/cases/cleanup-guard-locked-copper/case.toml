@@ -1,0 +1,5 @@
+id = "cleanup-guard-locked-copper"
+origin = "knowledge/routing_practice.md (a tidy snap pass moved and removed 8 locked segments of a copied cell on a private board, 2026-12-12). On 2026-12-30 every clean-up tool (tidy_routes, redraw45, angle_fix, octi_reroute, rm_dangling) was run in KiCad 10 on a synthetic board with locked copper beside wrong geometry and none moved it: this case is a guard, not a reproduction."
+description = "A result that moves a locked track or removes a locked via (in a KiCad 9 board with a net table, so the revert writes net codes) has those nets put back as they were, and the other nets' edits are kept. Also on the guard's list: angle_fix no longer moves a joint or via that locked copper reaches."
+run = "python -I check.py"
+expect_exit = 0

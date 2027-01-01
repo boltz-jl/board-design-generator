@@ -2,8 +2,9 @@
 
 Plain Python (no KiCad): the board is read as S-expressions. Items are the top-level ``footprint``, ``segment``,
 ``arc``, ``via``, ``zone``, ``gr_*`` and ``group`` nodes, keyed by their ``uuid`` (``tstamp`` in older files). Each
-item gets a signature: its subtree with numbers rounded to 0.1 um and net codes replaced by net names, so a re-save
-that renumbers nets or rewrites ``1.0`` as ``1`` is not a change. A zone's fill (``filled_polygon``, ``fill_segments``)
+item gets a signature: its subtree without its uuid, numbers rounded to 0.1 um and net codes replaced by net names,
+so a re-save that renumbers nets, names them as KiCad 10 does (``(net "GND")``), rewrites ``1.0`` as ``1`` or gives
+a uuid-less item its first uuid is not a change. A zone's fill (``filled_polygon``, ``fill_segments``)
 is kept apart: a refill is a ``zone-fill`` change, an edited outline is a ``zone`` change.
 
     items = board_items(text)                    # {key: Item}
@@ -19,6 +20,7 @@ outline included), ``group``. Scope entries are ``kind:op`` with op ``add``, ``r
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -80,9 +82,11 @@ def _norm(node, nets):
         h = _head(node)
         if h == "net" and len(node) >= 2 and isinstance(node[1], Atom) and _NUM.match(node[1]):
             return ["net", str(node[2]) if len(node) >= 3 else nets.get(str(node[1]), str(node[1]))]
-        if h in ("uuid", "tstamp"):
-            return [h]
-        return [_norm(c, nets) for c in node]
+        if h == "net" and len(node) == 2 and not isinstance(node[1], Atom):     # KiCad 10: (net "NAME")
+            return ["net", str(node[1])]
+        # the uuid is the key, not content: an item written without one (and given one by KiCad's first save) has
+        # the same signature
+        return [_norm(c, nets) for c in node if _head(c) not in ("uuid", "tstamp")]
     if isinstance(node, Atom) and _NUM.match(node):
         return f"{float(node):.4f}"
     return ("A:" if isinstance(node, Atom) else "S:") + str(node)
@@ -184,10 +188,25 @@ def board_items(text: str) -> dict:
 
 
 def diff_items(before: dict, after: dict) -> list:
-    """[{op, kind, key, locked, desc}] for items added, removed or changed (zone fills apart)."""
+    """[{op, kind, key, locked, desc}] for items added, removed or changed (zone fills apart).
+
+    An item removed and an item added with the same content (the signature leaves the uuid out) are one item that
+    only changed its key: a board whose writer gave tracks and vias no uuid gets random ones on KiCad's first save,
+    and that is no change (BDG-O-014)."""
+    removed = collections.defaultdict(list)
+    for k in sorted(set(before) - set(after)):
+        removed[(before[k].kind, before[k].sig)].append(k)
+    rekey = {}                                      # after key -> before key
+    for k in sorted(set(after) - set(before)):
+        ks = removed.get((after[k].kind, after[k].sig))
+        if ks:
+            rekey[k] = ks.pop(0)
+    gone = set(rekey.values())
     out = []
     for k in sorted(set(before) | set(after)):
-        a, b = before.get(k), after.get(k)
+        if k in gone:
+            continue
+        a, b = before.get(rekey.get(k, k)), after.get(k)
         if a is None:
             out.append({"op": "add", "kind": b.kind, "key": k, "locked": b.locked, "desc": b.desc})
         elif b is None:

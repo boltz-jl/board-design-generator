@@ -123,7 +123,10 @@ What this module does not do
   layer only is a dangling via, but the reservation was still spent.
 * **It does not know about differential pairs.**  Two halves of a pair get
   independent, individually-outward dogbones, which is not what a real escape
-  for a matched pair looks like.
+  for a matched pair looks like.  The route stage's coupled pairs use
+  :mod:`bdgen.layout.pairescape` instead, which chooses both balls' sites
+  together with this module's exact checks; a ball this stage has already
+  escaped keeps its escape.
 * **It front-loads via keepouts, and the most critical nets pay for it.**  257
   vias and their keepouts are committed before the first search runs, so the
   classes at the top of ``route.CRITICALITY`` -- which previously routed across

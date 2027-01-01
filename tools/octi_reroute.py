@@ -14,6 +14,11 @@ round each bad spot are re-routed instead and kept if the chain's count of bad f
 locked track are skipped. Obstacles: other nets' tracks (--cl), vias (--cl, or --via-hole-cl from the drill), pads
 (--pad-cl) and plated holes (--pad-hole-cl), keep-out rule areas, the board edge (--edge). The net's own copper is
 not an obstacle, so check DRC (with unconnected items) after the pass. Typical use: tools/tidy_pipeline.sh.
+
+Pairs (routing.pairs of --layout-spec, and *_P/*_N nets) are left alone: one half moved alone loses its coupling
+(regress case cleanup-guard-pair-redraw). The clean-up guard (bdgen/cleanup_guard.py) then checks the output and
+puts back, net by net, any net whose copper fell into more pieces (a T or near-T left open), locked copper moved,
+or a pair or length group pushed past its declared budget (--layout-spec, --guard-cl, --no-guard; OUT.guard.json).
 """
 import argparse
 import os
@@ -22,6 +27,9 @@ import math, heapq, collections  # noqa: E401
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _boardgeo as bg  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bdgen import cleanup_guard  # noqa: E402
 
 bg.use_pylib()
 
@@ -40,8 +48,11 @@ ap.add_argument("--edge", type=float, default=0.33, help="copper inside the boar
 ap.add_argument("--min-leg", type=float, default=0.25, help="shortest interior leg (mm)")
 ap.add_argument("--grid", type=float, default=0.025, help="search lattice (mm)")
 ap.add_argument("--slack", type=float, default=2.0, help="longest allowed growth of a chain (mm)")
+cleanup_guard.add_args(ap)
 A = ap.parse_args()
 IN, OUT = A.inp, A.out
+ARGS = A                                           # A is re-used below for a chain's first anchor
+PAIRNETS = cleanup_guard.pair_nets(IN, cleanup_guard.load_routing(A.layout_spec))
 G, CL, HCL_V, HCL_P, MINLEG, PCL, EDGE, SLACK = A.grid, A.cl, A.via_hole_cl, A.pad_hole_cl, A.min_leg, A.pad_cl, A.edge, A.slack
 b = pcbnew.LoadBoard(IN); T = pcbnew.ToMM; F = pcbnew.FromMM
 U = lambda x: x.m_Uuid.AsString()
@@ -254,6 +265,7 @@ def window_fix(ch, A, B):
 done = set(); n_ok = 0; n_fail = 0; n_win = 0
 for t in list(tracks):
     if t.IsLocked() or U(t) in done or t not in tracks: continue
+    if t.GetNetname() in PAIRNETS: continue        # a pair is one object: one half re-routed alone loses its coupling
     ch, A, B = chain_of(t)
     for x in ch: done.add(U(x))
     if any(x.IsLocked() for x in ch) or not chain_bad(ch, A, B): continue
@@ -267,3 +279,4 @@ for t in list(tracks):
     place(ch, r, t)
     n_ok += 1; print('OK', nm, b.GetLayerName(t.GetLayer()), A, B, len(r) - 1, 'segs')
 print('rerouted', n_ok, 'windows', n_win, 'failed', n_fail); bg.save(b, IN, OUT)
+cleanup_guard.run_for_tool(IN, OUT, ARGS)

@@ -14,13 +14,25 @@ Removing a dangling end exposes the next piece of a dead chain: run DRC and this
 report has no dangling items. Fan-out vias of nets that are not routed yet are reported dangling too and
 are not debris: limit the run with --nets, or route those nets first. Locked tracks and vias are never removed
 unless --include-locked is given. The input board is never overwritten.
+
+KiCad's dangling test is about track ends, not connectivity: a track that runs past a T junction to a free end is
+reported dangling although the T on its middle hangs on it, and removing it opens the net (measured on a private
+board: supply nets with pours went from 0 to 8 opens; regress case cleanup-guard-rm-dangling-t). So every run (one
+removal round) ends with the clean-up guard (bdgen/cleanup_guard.py): a net whose copper falls into more pieces
+than before gets all its removed items back (per-net revert), and the guard says which. --no-guard skips it.
 """
 import argparse
 import fnmatch
 import json
 import math
 
+import os
+import sys
+
 import pcbnew
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bdgen import cleanup_guard  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("inp")
@@ -29,6 +41,7 @@ ap.add_argument("drc")
 ap.add_argument("--nets", default="*", help="net globs, comma-separated")
 ap.add_argument("--include-locked", action="store_true",
                 help="also remove locked items (default: locked copper is the person's and is kept)")
+cleanup_guard.add_args(ap)
 A = ap.parse_args()
 NG = [g for g in A.nets.split(",") if g]
 b = pcbnew.LoadBoard(A.inp); M = pcbnew.ToMM; d = json.load(open(A.drc, encoding="utf-8"))
@@ -54,3 +67,4 @@ for t in kill:
     if g: g.RemoveItem(t)
     b.Remove(t)
 print("removed", len(kill)); b.Save(A.out)
+cleanup_guard.run_for_tool(A.inp, A.out, A)

@@ -1,0 +1,5 @@
+id = "cleanup-guard-length-budget"
+origin = "Reproduced on a synthetic board, KiCad 10, 2026-12-30: tidy_routes (and redraw45, octi_reroute; angle_fix by 0.59 mm) straightened the serpentine of a length-group member and of one half of a declared pair whose names are not *_P/*_N: spread and skew went from 0 to 2 mm against 0.3 and 0.1 mm declared."
+description = "Length groups and declared pairs live in the layout requirements' routing section, which no clean-up tool read. The guard must revert the members whose edit pushed the group spread or the pair skew past the declared tolerance; tidy_routes --layout-spec now treats declared pairs as pairs and group members as matched nets."
+run = "python -I check.py"
+expect_exit = 0

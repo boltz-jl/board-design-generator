@@ -36,6 +36,9 @@ git -C bdgen remote get-url origin
 | Ordering the board | `fab-release` |
 | A decision that others will build on | `decision-record` |
 
+Before routing a placement, `python -m bdgen.cli routability <board>.kicad_pcb --png heat.png` names the BGA
+sides that cannot escape, the congested regions and the via-starved ones (`pcb-place-route` skill).
+
 Record decisions and questions as you go (`bdgen_harness.py note decision "..." --why "..."`); the next session
 reads them in the brief. When a gate fails with mechanical fixes registered, `bdgen_harness.py repair <stage>` applies
 them within a budget and writes `.harness/blocker.md` when it stops short; fixes that are not yet trusted are

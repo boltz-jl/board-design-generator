@@ -12,7 +12,13 @@ degrees, every run at least 0.3 mm (0.25 mm next to a pad or via), every turn 45
 the window meets the rest of the chain. A window is accepted only if the new copper keeps the fab clearances from
 other nets' copper on its layer (--pad-cl to pads, --cu-cl to tracks, vias and pours, --hole-cl from holes to the
 track; set them to the fab's rules plus 0.01) and the board edge (--edge), and is at most --slack mm longer than what it replaces. Pads, vias and junctions
-never move. Prints what it changed and what it could not.
+never move, and a window must still reach every end of another track of its net (a T or near-T on its middle,
+within KiCad's connection reach) and every via it touched: before, a T on a window's middle was not seen and the
+re-drawn window left it open (regress case cleanup-guard-near-t-redraw). Pairs (routing.pairs of --layout-spec,
+and *_P/*_N nets) are left alone: re-drawn one half at a time they lose their coupling (regress case
+cleanup-guard-pair-redraw). Prints what it changed and what it could not. The clean-up guard
+(bdgen/cleanup_guard.py) then checks the output and puts back any net it opened, locked copper it moved, or pair
+and length budgets it broke (--layout-spec, --guard-cl, --no-guard; OUT.guard.json).
 """
 import argparse
 import collections
@@ -22,6 +28,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _boardgeo as bg  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bdgen import cleanup_guard  # noqa: E402
 
 bg.use_pylib()
 
@@ -40,7 +49,9 @@ ap.add_argument("--hole-cl", type=float, default=0.35)
 ap.add_argument("--edge", type=float, default=0.30)
 ap.add_argument("--min-leg", type=float, default=0.30)
 ap.add_argument("--layers", default="")
+cleanup_guard.add_args(ap)
 A = ap.parse_args()
+PAIRNETS = cleanup_guard.pair_nets(A.inp, cleanup_guard.load_routing(A.layout_spec))
 
 T, F = pcbnew.ToMM, pcbnew.FromMM
 b = pcbnew.LoadBoard(A.inp)
@@ -275,15 +286,48 @@ track_geo = {l: [(t.GetNetCode(), LineString([kk(t.GetStart()), kk(t.GetEnd())])
                  for t in tracks_layer(l)] for l in SIGL}
 CH = chains()
 changed = 0
+ends_at = collections.defaultdict(list)     # (net, layer) -> [(end, width, track)] of every track, locked ones too
+for _t in b.GetTracks():
+    if _t.Type() == pcbnew.PCB_TRACE_T:
+        for _e in (kk(_t.GetStart()), kk(_t.GetEnd())):
+            ends_at[(_t.GetNetCode(), _t.GetLayer())].append((_e, T(_t.GetWidth()), _t))
+
+
+def polydist(p, pts):
+    best = float("inf")
+    for a, c in zip(pts, pts[1:]):
+        vx, vy = c[0] - a[0], c[1] - a[1]
+        L2 = vx * vx + vy * vy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+        best = min(best, math.hypot(p[0] - a[0] - t * vx, p[1] - a[1] - t * vy))
+    return best
+
+
+def contacts(net, l, w, old, seq):
+    """what the old window copper touches besides its own chain: ends of other tracks of the net (T and near-T
+    junctions on its middle) and vias of the net, as (point, reach)"""
+    ids = {id(x) for x in seq}
+    out = [(e, (w + ew) / 2) for e, ew, t in ends_at[(net, l)]
+           if id(t) not in ids and polydist(e, old) <= (w + ew) / 2 + 1e-6]
+    for v in via_pts[net]:
+        c, r = kk(v.GetPosition()), T(v.GetWidth(pcbnew.F_Cu)) / 2
+        if polydist(c, old) <= w / 2 + r + 1e-6:
+            out.append((c, w / 2 + r))
+    return out
+
+
 for net, l, w, pts, seq in CH:
     if l not in SIGL:
         continue
+    if b.GetNetInfo().GetNetItem(net).GetNetname() in PAIRNETS:
+        continue                                  # a pair is one object: re-drawing one half breaks its coupling
     bad = bad_at(pts, net, l)
     if not bad:
         continue
     n = len(pts) - 1
     best = None
     lo, hi = min(bad), max(bad)
+    chain_keep = contacts(net, l, w, pts, seq)
     for i in range(max(0, lo - A.reach), lo + 1):
         for j in range(min(n, hi + A.reach), hi - 1, -1):
             if j - i < 1 or j - i > 3 * A.reach + 8:
@@ -292,8 +336,11 @@ for net, l, w, pts, seq in CH:
             old = sum(math.dist(a, c) for a, c in zip(pts[i:j + 1], pts[i + 1:j + 2]))
             u_in = unit(pts[i - 1], pts[i]) if i > 0 else None
             u_out = unit(pts[j], pts[j + 1]) if j < n else None
+            keep = [(e, r) for e, r in chain_keep if polydist(e, pts[i:j + 1]) <= r + 1e-6]
             for cand in candidates(p, q):
                 path = [p] + cand
+                if any(polydist(e, path) > r + 1e-6 for e, r in keep):
+                    continue                      # it would leave a T, near-T or via of its own net behind
                 new = sum(math.dist(a, c) for a, c in zip(path, path[1:]))
                 if new > old + A.slack:
                     continue
@@ -330,6 +377,7 @@ for net, l, w, pts, seq in CH:
     track_geo[l].append((net, LineString(path).buffer(w / 2 + CL_CU)))   # same net: only marks the new copper
 print("re-drew %d windows" % changed)
 bg.save(b, A.inp, A.out)
+cleanup_guard.run_for_tool(A.inp, A.out, A)
 b = pcbnew.LoadBoard(A.out)
 left = [(b.GetNetInfo().GetNetItem(net).GetNetname(), b.GetLayerName(l), pts[min(bad_at(pts, net, l))])
         for net, l, w, pts, seq in chains() if l in SIGL and bad_at(pts, net, l)]

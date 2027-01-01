@@ -49,6 +49,7 @@ readiness check found:
 | **netlist** | Values, do-not-populate marks and part numbers must equal the schematic netlist (export it just before: `kicad-cli sch export netlist`). Correct the side that is wrong; `sync_netlist.py` carries the netlist onto the board. Then regenerate the outputs. |
 | **visual** | Make the pictures with `tools/visual_check.py plot`, look at every one, and fill in the record beside the board. Fix what you see; only the owner accepts a concern. Any change to the board file needs a new look. |
 | **holes** | Copper keep-outs round the mounting holes (`hole_keepout.py`). |
+| **soldered hardware** (not in `fab_ready`) | `tools/mount_check.py BOARD --solder "MP*" --expect N` (KiCad's Python): standoffs and nuts that are soldered have a plated hole or a land, a wide enough ring and open mask. Name them in the notes: "plated, do not change to unplated, no paste". |
 
 Then run DRC with parity under the vendor's rule file, and `verify_board`, on the same file.
 
@@ -96,6 +97,15 @@ distributors on the day you quote, and keep the result with the package.
   `--max-lead-days`, unless `--alternates` lists an approved alternate. **WARN** on thin stock (below 2x need),
   a single stocked source, a lifecycle other than active, and every line the assembler cannot fill itself.
 - Distributor prices come in the account's currency (Mouser): totals are kept per currency, never added.
+- **Reading a quote from JLC's order form (observed, 2026-12 and 2027-01):**
+  - The form moves its rows when an option is chosen (a finish adds a gold-thickness row), so the next click can set
+    another option. Look at the page after every choice, and compare all options with the notes before reading the price.
+  - The bare-board price shows without an account; the parts step, and so the assembly price, needs a sign-in, which
+    is the person's own step.
+  - Contacts are not bevelled on boards under 50 x 50 mm: small plug-in cards need a panel with the contacts on its
+    outer edge. Design the panel before the quote, as it changes the price.
+  - Uploaded files do not follow the design. Write the date and hash of the uploaded zip beside the price, and
+    mark the quote out of date when the board changes.
 - The snapshot is evidence, not a reservation. Re-run it within a day or two of ordering.
 - The assembler's quote page is the only source for bare-board and assembly price. Read it (by hand or in a
   browser) and write what it says, with its date, into a small JSON for the report (`--quote`).
@@ -137,8 +147,15 @@ to sign.
 - electrical test;
 - lead time, and any substitution of parts (none without approval).
 
-## 5. Record the release: `tools/fab_report.py OUT/<board>-<vendor> --board BOARD.kicad_pcb --stock <snapshot>.json --ready ready.json`
+## 5. Record the release: `tools/fab_report.py OUT/<board>-<vendor> --board BOARD.kicad_pcb --stock <snapshot>.json --ready ready.json --netcheck OUT/<board>-<vendor>/gerber_netcheck.txt`
 
+- First check the files the board house builds from, not the design: `python tools/gerber_check.py netcheck
+  OUT/<board>-<vendor>/<board>-gerbers.zip --ipc OUT/<board>-<vendor>/<board>.ipc > OUT/<board>-<vendor>/gerber_netcheck.txt`
+  (needs numpy, Pillow, scipy: `pip install -e ".[fab]"`). It rebuilds connectivity from the Gerber copper and the
+  plated drill hits and compares it with the IPC-D-356 netlist. The report fails on any short, open, pad without copper
+  or undrilled through pad, or when the zip or netlist changed after the check. Designed shorts through net-tie parts
+  (`--net-tie`, default `NT*`) are listed as `NET_TIE`: check each one is a part you placed on purpose. Use
+  `gerber_check.py render` for a print preview and `gerber_check.py diff OLD NEW` when a package is regenerated.
 - Run `fab_ready.py ... --json ready.json` first so the report carries the readiness table and the rules the
   vendor must confirm; add `--drc`, `--layout-pass` and `--quote` when you have them.
 - It fails without a complete requirements check (3b) or with an open failure, and prints the requirements table.

@@ -47,6 +47,61 @@ Schema, with every field optional unless marked:
         refs: [J10, J11]
         box: [0.68, 0.04, 0.74, 0.96]     # x0 y0 x1 y1
         rotation: 0
+        pack: true                # default: members packed and locked (mechanics);
+                                  # false: a functional region, members stay free inside
+        max_height_mm: 3.0        # optional: no taller part may overlap it (layout.height_limit)
+        side: both                # side the height limit applies to: top|bottom|both
+        note: free text
+
+    clusters:                     # parts kept together (layout.cluster)
+      sensor_front_end:
+        refs: [U3, R7, C9]
+        max_size_mm: [15, 10]     # bounding size, either orientation; one number = square
+        region: front_end_area    # optional: a region they must also sit in (layout.region)
+        note: free text
+
+    critical:                     # typed proximity rules
+      - {kind: decoupling, cap: C4, part: U2, pin: "7", max_mm: 2.0, same_side: true}
+      - {kind: esd, part: D1, connector: J1, max_mm: 3.0, nets: [USB_DP, USB_DM]}
+      - {kind: crystal, part: Y1, device: U2, max_mm: 4.0, guard_mm: 0.5}
+      - {kind: analog, parts: [U3], aggressors: [L1, U5], min_mm: 8.0}
+
+    block_rules:                  # one line per circuit block; expands into critical and anchor
+      - {type: buck, ic: U3, in_caps: [C10], inductor: L2, fb: [R5, R6]}   # entries with numbered
+      - {type: decoupling, cap: C4, part: U2, pin: "7", value: 100n}       # limits (bdgen.layout.block_rules)
+
+    envelopes:                    # 3D keep-outs, board-relative mm (layout.envelope)
+      module_overhang:
+        polygon_mm: [[10, 10], [40, 10], [40, 30], [10, 30]]   # or box_mm: [x0, y0, x1, y1]
+        side: top                 # top|bottom|both
+        z_mm: [3.0, 12.0]         # occupied from 3 mm above the board surface
+        exempt: [J5]              # parts allowed inside (the module's own connector)
+        note: free text
+
+    matched_groups:               # parts placed alike (layout.matched_group)
+      status_leds:
+        kind: row                 # row: one rotation and side, aligned, at pitch
+        refs: [D2, D3, D4, D5]
+        axis: x                   # x|y|auto
+        pitch_mm: 2.54            # optional; without it the pitch must be even
+        tolerance_mm: 0.1
+      input_pair:
+        kind: mirror              # mirror pairs about one axis
+        pairs: [[R1, R2], [C1, C2]]
+        axis: vertical            # vertical|horizontal
+        axis_mm: 30.0             # optional: where the axis is (board-relative mm)
+        tolerance_mm: 0.1
+
+    corridors:                    # room kept clear of parts for a bus (layout.corridor)
+      fabric_bus:
+        from: [U1, right]         # part and courtyard side: left|right|top|bottom
+        to: [U2, left]            # (or box_mm: [x0, y0, x1, y1], board-relative mm)
+        tracks: 32                # or width_mm: 4.0
+        layers: [In1.Cu, In2.Cu]  # layers the bus runs on: width = ceil(tracks/layers) x pitch
+        pitch_mm: 0.2             # optional; default 0.2
+        nets: ["LVDS_*"]          # optional: the bus's own nets (globs)
+        side: both                # parts on top|bottom|both sides kept out
+        exempt: [R10]             # parts allowed inside
         note: free text
 
     anchor:                       # a must sit within max_mm of b
@@ -85,6 +140,30 @@ Schema, with every field optional unless marked:
         nets: ["GND*"]            # globs of the stitched nets (default GND*)
         max_freq_ghz: 5.0         # highest frequency of concern: pitch under lambda/20
         er_eff: 4.0               # effective dielectric constant (default 4.0)
+
+    routability:                  # optional: rule layout.routability, bdgen routability
+      congestion_ratio: 1.0       # warn on a region whose demand/supply peaks above this
+      via_ratio: 1.0              # warn on a region needing more vias than this x its sites
+      bga: true                   # warn on a ball-grid side that cannot escape
+      min_cells: 1                # smallest region reported, cells
+      min_overflow_mm: 5.0        # smallest congestion overflow reported, mm of track
+      min_via_excess: 2.0         # smallest via excess reported
+      cell_mm: 2.5                # map cell
+      resolution_mm: 0.05         # raster under it
+      p_layer_change: 0.5         # chance an SMD end of a longer connection takes a via
+      short_mm: 2.0               # connections up to this long take no via
+      placement_weight: 0         # > 0: the overflow is a placement objective (pipeline.run)
+      escape_radius_mm: 1.5       # layout.escape_budget: via sites within this of an IC
+      escape_min_pins: 8          # ... for ICs with at least this many signal pins
+      escape_per_pin: 1.0         # ... sites needed per signal pin
+      rules:                      # track and via geometry the estimate uses
+        trace_mm: 0.10
+        clearance_mm: 0.09
+        via_pad_mm: 0.42
+        via_drill_mm: 0.20
+        hole_clearance_mm: 0.20
+        hole_to_hole_mm: 0.50
+        via_in_pad: false
 """
 from __future__ import annotations
 
@@ -95,6 +174,9 @@ from bdgen.layout.constraints import (Between, DomainSeparation, EDGES,
                                       EdgeGroup, LayoutConstraints,
                                       LengthGroup, MatchedDistance, Proximity,
                                       Region, RoutingRules)
+from bdgen.layout.contracts import (CORRIDOR_SIDES, AnalogSeparation,
+                                    Cluster, Corridor, Crystal, Decoupling,
+                                    Envelope, EsdFirst, MatchedGroup)
 
 
 class SpecError(ValueError):
@@ -194,7 +276,8 @@ def _regions(doc) -> list:
     for name, spec in section.items():
         where = "regions.%s" % name
         spec = _require_mapping(spec, where)
-        _check_keys(spec, ("refs", "box", "rotation", "note"), where)
+        _check_keys(spec, ("refs", "box", "rotation", "note", "pack",
+                           "max_height_mm", "side"), where)
         box = spec.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
             raise SpecError("%s.box must be [x0, y0, x1, y1] in board "
@@ -205,12 +288,23 @@ def _regions(doc) -> list:
                             "between 0 and 1, got %r" % (where, vals))
         if vals[0] >= vals[2] or vals[1] >= vals[3]:
             raise SpecError("%s.box is empty or inverted: %r" % (where, vals))
+        side = str(spec.get("side", "both")).lower()
+        if side not in ("top", "bottom", "both"):
+            raise SpecError("%s.side must be top, bottom or both, got %r"
+                            % (where, spec.get("side")))
+        mh = spec.get("max_height_mm")
+        if mh is not None:
+            mh = _as_float(mh, where + ".max_height_mm")
+            if mh < 0:
+                raise SpecError("%s.max_height_mm must not be negative" % where)
         out.append(Region(
             name=str(name),
             refs=_as_tuple(spec.get("refs"), where + ".refs"),
             x0=vals[0], y0=vals[1], x1=vals[2], y1=vals[3],
             rotation=_as_float(spec.get("rotation", 0.0), where + ".rotation"),
             note=_note(spec),
+            pack=bool(spec.get("pack", True)),
+            max_height_mm=mh, side=side,
         ))
     return out
 
@@ -254,7 +348,8 @@ def _between(doc) -> list:
     for i, item in enumerate(items):
         where = "between[%d]" % i
         item = _require_mapping(item, where)
-        _check_keys(item, ("ref", "a", "b", "max_mm", "bias", "note"), where)
+        _check_keys(item, ("ref", "a", "b", "max_mm", "bias", "fraction",
+                           "note"), where)
         for key in ("ref", "a", "b"):
             if key not in item:
                 raise SpecError("%s is missing %r" % (where, key))
@@ -262,10 +357,21 @@ def _between(doc) -> list:
         if not 0.0 <= bias <= 1.0:
             raise SpecError("%s.bias is a fraction along the segment and must "
                             "be between 0 and 1, got %r" % (where, bias))
+        fraction = None
+        if "fraction" in item:
+            fr = item["fraction"]
+            if not isinstance(fr, (list, tuple)) or len(fr) != 2:
+                raise SpecError("%s.fraction must be [lo, hi], fractions of the "
+                                "path from a to b, got %r" % (where, fr))
+            lo, hi = (_as_float(v, where + ".fraction") for v in fr)
+            if not (0.0 <= lo <= hi <= 1.0):
+                raise SpecError("%s.fraction must satisfy 0 <= lo <= hi <= 1, "
+                                "got %r" % (where, fr))
+            fraction = (lo, hi)
         out.append(Between(
             ref=str(item["ref"]), a=str(item["a"]), b=str(item["b"]),
             max_mm=_as_float(item.get("max_mm", 5.0), where + ".max_mm"),
-            bias=bias, note=_note(item)))
+            bias=bias, note=_note(item), fraction=fraction))
     return out
 
 
@@ -321,6 +427,271 @@ def _domain_separation(doc) -> list:
     return out
 
 
+def _positive(value, where: str, zero_ok: bool = False) -> float:
+    x = _as_float(value, where)
+    if x < 0 or (x == 0 and not zero_ok):
+        raise SpecError("%s must be %s, got %r"
+                        % (where, "zero or more" if zero_ok else "positive", value))
+    return x
+
+
+def _clusters(doc, region_names) -> list:
+    out = []
+    section = _require_mapping(doc.get("clusters"), "clusters")
+    for name, spec in section.items():
+        where = "clusters.%s" % name
+        spec = _require_mapping(spec, where)
+        _check_keys(spec, ("refs", "max_size_mm", "region", "note"), where)
+        refs = _as_tuple(spec.get("refs"), where + ".refs")
+        if len(refs) < 2:
+            raise SpecError("%s needs at least two refs, got %r" % (where, refs))
+        size = spec.get("max_size_mm")
+        if size is not None:
+            if isinstance(size, (list, tuple)):
+                if len(size) != 2:
+                    raise SpecError("%s.max_size_mm must be [w, h] or one "
+                                    "number, got %r" % (where, size))
+                size = tuple(_positive(v, where + ".max_size_mm") for v in size)
+            else:
+                v = _positive(size, where + ".max_size_mm")
+                size = (v, v)
+        region = str(spec.get("region", "") or "")
+        if region and region not in region_names:
+            raise SpecError("%s.region names %r, which is not a region; regions "
+                            "are %s" % (where, region,
+                                        ", ".join(sorted(region_names)) or "none"))
+        if size is None and not region:
+            raise SpecError("%s has neither max_size_mm nor region, so it "
+                            "constrains nothing" % where)
+        out.append(Cluster(name=str(name), refs=refs, max_size_mm=size,
+                           region=region, note=_note(spec)))
+    return out
+
+
+_CRITICAL_KEYS = {
+    "decoupling": (("cap", "part", "max_mm"), ("pin", "same_side", "edge")),
+    "esd": (("part", "connector", "max_mm"), ("nets",)),
+    "crystal": (("part", "device", "max_mm"), ("guard_mm",)),
+    "analog": (("parts", "aggressors", "min_mm"), ()),
+}
+
+
+def _critical(doc) -> list:
+    items = doc.get("critical") or []
+    if not isinstance(items, list):
+        raise SpecError("critical must be a list of {kind: ...} entries")
+    out = []
+    for i, item in enumerate(items):
+        where = "critical[%d]" % i
+        item = _require_mapping(item, where)
+        kind = str(item.get("kind", ""))
+        if kind not in _CRITICAL_KEYS:
+            raise SpecError("%s.kind must be one of %s, got %r"
+                            % (where, ", ".join(sorted(_CRITICAL_KEYS)), kind))
+        need, opt = _CRITICAL_KEYS[kind]
+        _check_keys(item, ("kind", "note") + need + opt, where)
+        for k in need:
+            if k not in item:
+                raise SpecError("%s (%s) is missing %r" % (where, kind, k))
+        note = _note(item)
+        if kind == "decoupling":
+            out.append(Decoupling(
+                cap=str(item["cap"]), part=str(item["part"]),
+                max_mm=_positive(item["max_mm"], where + ".max_mm"),
+                pin=str(item.get("pin", "") or ""),
+                same_side=bool(item.get("same_side", True)),
+                edge=bool(item.get("edge", False)), note=note))
+        elif kind == "esd":
+            out.append(EsdFirst(
+                part=str(item["part"]), connector=str(item["connector"]),
+                max_mm=_positive(item["max_mm"], where + ".max_mm"),
+                nets=_as_tuple(item.get("nets"), where + ".nets"), note=note))
+        elif kind == "crystal":
+            out.append(Crystal(
+                part=str(item["part"]), device=str(item["device"]),
+                max_mm=_positive(item["max_mm"], where + ".max_mm"),
+                guard_mm=_positive(item.get("guard_mm", 0.0),
+                                   where + ".guard_mm", zero_ok=True),
+                note=note))
+        else:
+            parts = _as_tuple(item["parts"], where + ".parts")
+            agg = _as_tuple(item["aggressors"], where + ".aggressors")
+            if not parts or not agg:
+                raise SpecError("%s needs parts and aggressors" % where)
+            out.append(AnalogSeparation(
+                parts=parts, aggressors=agg,
+                min_mm=_positive(item["min_mm"], where + ".min_mm"),
+                note=note))
+    return out
+
+
+def _envelopes(doc) -> list:
+    out = []
+    section = _require_mapping(doc.get("envelopes"), "envelopes")
+    for name, spec in section.items():
+        where = "envelopes.%s" % name
+        spec = _require_mapping(spec, where)
+        _check_keys(spec, ("polygon_mm", "box_mm", "side", "z_mm", "exempt",
+                           "note"), where)
+        if ("polygon_mm" in spec) == ("box_mm" in spec):
+            raise SpecError("%s needs exactly one of polygon_mm or box_mm" % where)
+        if "box_mm" in spec:
+            b = spec["box_mm"]
+            if not isinstance(b, (list, tuple)) or len(b) != 4:
+                raise SpecError("%s.box_mm must be [x0, y0, x1, y1], got %r"
+                                % (where, b))
+            x0, y0, x1, y1 = (_as_float(v, where + ".box_mm") for v in b)
+            if x0 >= x1 or y0 >= y1:
+                raise SpecError("%s.box_mm is empty or inverted: %r" % (where, b))
+            poly = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        else:
+            pts = spec["polygon_mm"]
+            if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+                raise SpecError("%s.polygon_mm needs at least three [x, y] "
+                                "points, got %r" % (where, pts))
+            poly = []
+            for p in pts:
+                if not isinstance(p, (list, tuple)) or len(p) != 2:
+                    raise SpecError("%s.polygon_mm entries must be [x, y], got "
+                                    "%r" % (where, p))
+                poly.append((_as_float(p[0], where + ".polygon_mm"),
+                             _as_float(p[1], where + ".polygon_mm")))
+            poly = tuple(poly)
+        side = str(spec.get("side", "both")).lower()
+        if side not in ("top", "bottom", "both"):
+            raise SpecError("%s.side must be top, bottom or both, got %r"
+                            % (where, spec.get("side")))
+        if "z_mm" not in spec:
+            raise SpecError("%s has no z_mm: an envelope's height range decides "
+                            "which parts it excludes" % where)
+        z = spec["z_mm"]
+        if not isinstance(z, (list, tuple)) or len(z) != 2:
+            raise SpecError("%s.z_mm must be [bottom, top] above the board "
+                            "surface, got %r" % (where, z))
+        z0, z1 = (_as_float(v, where + ".z_mm") for v in z)
+        if z0 < 0 or z1 <= z0:
+            raise SpecError("%s.z_mm must satisfy 0 <= bottom < top, got %r"
+                            % (where, z))
+        out.append(Envelope(name=str(name), polygon=poly, z_mm=(z0, z1),
+                            side=side,
+                            exempt=_as_tuple(spec.get("exempt"), where + ".exempt"),
+                            note=_note(spec)))
+    return out
+
+
+def _matched_groups(doc) -> list:
+    out = []
+    section = _require_mapping(doc.get("matched_groups"), "matched_groups")
+    for name, spec in section.items():
+        where = "matched_groups.%s" % name
+        spec = _require_mapping(spec, where)
+        _check_keys(spec, ("kind", "refs", "pairs", "axis", "axis_mm",
+                           "pitch_mm", "tolerance_mm", "same_rotation", "note"),
+                    where)
+        kind = str(spec.get("kind", "row"))
+        tol = _positive(spec.get("tolerance_mm", 0.1), where + ".tolerance_mm",
+                        zero_ok=True)
+        axis_mm = spec.get("axis_mm")
+        if axis_mm is not None:
+            axis_mm = _as_float(axis_mm, where + ".axis_mm")
+        if kind == "row":
+            refs = _as_tuple(spec.get("refs"), where + ".refs")
+            if len(refs) < 2:
+                raise SpecError("%s (row) needs at least two refs" % where)
+            axis = str(spec.get("axis", "auto"))
+            if axis not in ("x", "y", "auto"):
+                raise SpecError("%s.axis for a row must be x, y or auto, got %r"
+                                % (where, axis))
+            out.append(MatchedGroup(
+                name=str(name), kind="row", refs=refs, axis=axis,
+                pitch_mm=_positive(spec.get("pitch_mm", 0.0), where + ".pitch_mm",
+                                   zero_ok=True),
+                tolerance_mm=tol,
+                same_rotation=bool(spec.get("same_rotation", True)),
+                note=_note(spec)))
+        elif kind == "mirror":
+            pairs = spec.get("pairs")
+            if not isinstance(pairs, list) or not pairs:
+                raise SpecError("%s (mirror) needs pairs: [[a, b], ...]" % where)
+            got = []
+            for p in pairs:
+                if not isinstance(p, (list, tuple)) or len(p) != 2:
+                    raise SpecError("%s.pairs entries must be [a, b], got %r"
+                                    % (where, p))
+                got.append((str(p[0]), str(p[1])))
+            axis = str(spec.get("axis", "vertical"))
+            if axis not in ("vertical", "horizontal"):
+                raise SpecError("%s.axis for a mirror must be vertical or "
+                                "horizontal, got %r" % (where, axis))
+            out.append(MatchedGroup(
+                name=str(name), kind="mirror", pairs=tuple(got), axis=axis,
+                axis_mm=axis_mm, tolerance_mm=tol, note=_note(spec)))
+        else:
+            raise SpecError("%s.kind must be row or mirror, got %r" % (where, kind))
+    return out
+
+
+def _corridors(doc) -> list:
+    out = []
+    section = _require_mapping(doc.get("corridors"), "corridors")
+    for name, spec in section.items():
+        where = "corridors.%s" % name
+        spec = _require_mapping(spec, where)
+        _check_keys(spec, ("from", "to", "box_mm", "width_mm", "tracks",
+                           "pitch_mm", "layers", "nets", "side", "exempt",
+                           "note"), where)
+        ends = {}
+        if "box_mm" in spec:
+            if "from" in spec or "to" in spec:
+                raise SpecError("%s takes either box_mm or from/to, not both"
+                                % where)
+            b = spec["box_mm"]
+            if not isinstance(b, (list, tuple)) or len(b) != 4:
+                raise SpecError("%s.box_mm must be [x0, y0, x1, y1], got %r"
+                                % (where, b))
+            box = tuple(_as_float(v, where + ".box_mm") for v in b)
+            if box[0] >= box[2] or box[1] >= box[3]:
+                raise SpecError("%s.box_mm is empty or inverted: %r"
+                                % (where, b))
+        else:
+            box = None
+            for key in ("from", "to"):
+                v = spec.get(key)
+                if (not isinstance(v, (list, tuple)) or len(v) != 2
+                        or str(v[1]) not in CORRIDOR_SIDES):
+                    raise SpecError("%s.%s must be [ref, side] with side one "
+                                    "of %s, got %r" % (
+                                        where, key, ", ".join(CORRIDOR_SIDES),
+                                        v))
+                ends[key] = (str(v[0]), str(v[1]))
+        width = _positive(spec.get("width_mm", 0.0), where + ".width_mm",
+                          zero_ok=True)
+        tracks = spec.get("tracks", 0)
+        if not isinstance(tracks, int) or isinstance(tracks, bool) \
+                or tracks < 0:
+            raise SpecError("%s.tracks must be a whole number, got %r"
+                            % (where, tracks))
+        if not width and not tracks:
+            raise SpecError("%s needs width_mm or tracks: a corridor of no "
+                            "width keeps nothing clear" % where)
+        side = str(spec.get("side", "both")).lower()
+        if side not in ("top", "bottom", "both"):
+            raise SpecError("%s.side must be top, bottom or both, got %r"
+                            % (where, spec.get("side")))
+        a, a_side = ends.get("from", ("", ""))
+        b, b_side = ends.get("to", ("", ""))
+        out.append(Corridor(
+            name=str(name), a=a, a_side=a_side, b=b, b_side=b_side,
+            box_mm=box, width_mm=width, tracks=tracks,
+            pitch_mm=_positive(spec.get("pitch_mm", 0.0), where + ".pitch_mm",
+                               zero_ok=True),
+            layers=_as_tuple(spec.get("layers"), where + ".layers"),
+            nets=_as_tuple(spec.get("nets"), where + ".nets"),
+            side=side, exempt=_as_tuple(spec.get("exempt"), where + ".exempt"),
+            note=_note(spec)))
+    return out
+
+
 def _net_weights(doc) -> dict:
     section = _require_mapping(doc.get("net_weights"), "net_weights")
     return {str(k): _as_float(v, "net_weights.%s" % k)
@@ -355,6 +726,60 @@ def _mm_table(value, where: str) -> dict:
             raise SpecError("%s.%s must not be negative, got %r"
                             % (where, k, v))
         out[str(k)] = x
+    return out
+
+
+_ROUTABILITY_KEYS = ("congestion_ratio", "via_ratio", "bga", "min_cells",
+                     "min_overflow_mm", "min_via_excess", "cell_mm",
+                     "resolution_mm", "p_layer_change", "short_mm", "rules",
+                     "placement_weight", "escape_radius_mm",
+                     "escape_min_pins", "escape_per_pin", "note")
+_ROUTABILITY_RULES = ("trace_mm", "clearance_mm", "via_pad_mm",
+                      "via_drill_mm", "hole_clearance_mm", "hole_to_hole_mm",
+                      "via_in_pad")
+
+
+def _routability(doc) -> dict:
+    """The ``routability`` section: thresholds of the routability estimate
+    (:mod:`bdgen.layout.routability`) and the geometry it assumes. Empty when
+    the section is absent; the rule then uses the module's defaults."""
+    if doc.get("routability") is None:
+        return {}
+    sec = _require_mapping(doc.get("routability"), "routability")
+    _check_keys(sec, _ROUTABILITY_KEYS, "routability")
+    out = {}
+    for k, v in sec.items():
+        where = "routability.%s" % k
+        if k == "bga":
+            if not isinstance(v, bool):
+                raise SpecError("%s must be true or false, got %r" % (where, v))
+            out[k] = v
+        elif k == "note":
+            out[k] = str(v)
+        elif k == "rules":
+            r = _require_mapping(v, where)
+            _check_keys(r, _ROUTABILITY_RULES, where)
+            rules = {}
+            for rk, rv in r.items():
+                if rk == "via_in_pad":
+                    if not isinstance(rv, bool):
+                        raise SpecError("%s.via_in_pad must be true or false"
+                                        % where)
+                    rules[rk] = rv
+                else:
+                    x = _as_float(rv, "%s.%s" % (where, rk))
+                    if x <= 0:
+                        raise SpecError("%s.%s must be positive, got %r"
+                                        % (where, rk, rv))
+                    rules[rk] = x
+            out[k] = rules
+        else:
+            x = _as_float(v, where)
+            if x < 0 or (k in ("cell_mm", "resolution_mm") and x <= 0):
+                raise SpecError("%s must be positive, got %r" % (where, v))
+            if k == "p_layer_change" and x > 1:
+                raise SpecError("%s is a probability, got %r" % (where, v))
+            out[k] = x
     return out
 
 
@@ -436,7 +861,8 @@ def _routing(doc) -> RoutingRules:
 
 _TOP_KEYS = ("board", "edge_groups", "opposite", "regions", "anchor",
              "proximity", "matched", "between", "domain_separation",
-             "net_weights", "routing", "notes")
+             "net_weights", "routing", "routability", "notes", "clusters",
+             "critical", "envelopes", "matched_groups", "corridors", "block_rules")
 
 
 def loads(text: str, source: str = "<string>") -> tuple:
@@ -464,16 +890,28 @@ def loads(text: str, source: str = "<string>") -> tuple:
                                 "group; groups are %s"
                                 % (n, ", ".join(sorted(names)) or "none"))
 
+    regions = _regions(doc)
+    from bdgen.layout.block_rules import BlockRuleError, expand_all
+    try:
+        block_crit, block_prox = expand_all(doc.get("block_rules"))
+    except BlockRuleError as exc:
+        raise SpecError(str(exc))
     cons = LayoutConstraints(
         edge_groups=groups,
         opposite=_opposite(doc),
-        regions=_regions(doc),
-        proximity=_anchor(doc),
+        regions=regions,
+        clusters=_clusters(doc, {r.name for r in regions}),
+        critical=_critical(doc) + block_crit,
+        envelopes=_envelopes(doc),
+        matched_groups=_matched_groups(doc),
+        corridors=_corridors(doc),
+        proximity=_anchor(doc) + block_prox,
         matched=_matched(doc),
         between=_between(doc),
         domain_separation=_domain_separation(doc),
         net_weights=_net_weights(doc),
         routing=_routing(doc),
+        routability=_routability(doc),
         notes=_note(doc, "notes"),
     )
 
@@ -550,6 +988,11 @@ def check_against(cons: LayoutConstraints, ctx) -> list:
         for a, b in md.pairs:
             out += ["matched pair %s-%s names %s, which is not in the design"
                     % (a, b, r) for r in (a, b) if r not in known]
+    from bdgen.layout import contracts as _contracts
+    for c in _contracts.items(cons):
+        label = getattr(c, "name", "") or c.rule
+        out += ["%s %s names %s, which is not in the design" % (c.rule, label, r)
+                for r in c.declared_refs() if r not in known]
     nets = set(ctx.design.nets)
     from bdgen.layout.cost import DEFAULT_NET_WEIGHTS
     for name in cons.net_weights:

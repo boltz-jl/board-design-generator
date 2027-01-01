@@ -1,0 +1,5 @@
+id = "cleanup-guard-rm-dangling-t"
+origin = "a private board, 2026-12: removing what KiCad's DRC reported dangling took supply nets with pours from 0 to 8 opens. Reproduced on a synthetic board, KiCad 10, 2026-12-30: a track runs past a T junction to a free end, KiCad reports it track_dangling (drc.json here), rm_dangling removed it and the unconnected count went from 0 to 1."
+description = "KiCad's dangling test looks at track ends, not at what hangs on a track's middle. rm_dangling now runs the guard after every removal round and puts back, net by net, every net whose pads fell into more pieces."
+run = "python -I check.py"
+expect_exit = 0

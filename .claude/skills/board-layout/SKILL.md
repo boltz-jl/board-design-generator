@@ -98,7 +98,8 @@ A layout is finished when all of these hold:
      "Routing a generated layout in memory") routes pairs coupled and group and critical nets first, tunes
      intra-pair skew and length groups against the requirements' tolerances, and takes up any copper of its
      own that breaks a rule. On a KiCad board, lengths are tuned with `tools/length_tune.py` (same bump
-     geometry).
+     geometry): `--add NET=MM` for one track, `--pair P,N=MM` for a differential pair as a pair (coupled bumps on
+     both halves, so they keep their gap); never tune one half of a pair alone except for a little skew.
    - Route net by net at the net-class width, with the clearance halo wide first and the fab minimum second.
    - pcb-router (observed, 2026-12): it reads net classes from the project's net-class *patterns* only, so a
      class assigned per net elsewhere routes at the default width; and it runs signal tracks through power pours
@@ -110,6 +111,15 @@ A layout is finished when all of these hold:
      in this order (power, signals longest first, plane-net pads), 0/45/90 with a cost per via and per bend and
      an optional direction per layer, never moving locked copper or routing a pair half; its copper goes into a
      group it can strip again. Run it pass by pass on a copy with a DRC after each (the `hand-router` agent).
+     Its `--report` names each end left open (pad, layer, whether its island has a via) and why; ends stuck on
+     their layer get a via and stub from `tools/fanout_stuck.py` before the next pass, and the fan-outs the pass
+     did not use come out again with `fanout_stuck.py --remove-unused`. Next to a BGA, `--bga-via D/H` (both
+     tools) allows the small via the rules permit inside its courtyard. `tools/fanout_rip.py` adds via in pad
+     (`--via-in-pad`, for processes that fill and cap vias in pads), neck stubs for wide classes and, with
+     `--max-victims N`, taking up other nets' unlocked copper in the way (free sites first; victims in small
+     batches, each re-routed and judged); `tools/move_reroute.py` moves the two-pad parts whose pads block the
+     sites, or towards the spots a routability relief suggests (`--targets`; a few parts near open ends per batch,
+     each batch gated). A part with neither objective stays. On a layer named like a supply that also carries signals, give hop_router `--layers` explicitly.
    - Where a dense cell's escapes are tighter than the router can reproduce at the fab rules, keep the proven
      routes (`tools/copy_net_copper.py`) and restore them before anything else.
 
@@ -130,9 +140,14 @@ A layout is finished when all of these hold:
      prototype boards it took the human-drawn metrics to 0. On a dense generated board (thousands of segments)
      `angle_fix` and `octi_reroute` take tens of minutes a pass: time one round first, or start with `ROUNDS=0`
      (tidy only; `knowledge/routing_practice.md`).
-   - **Every tidy pass can open a near-T junction** (a track that ends close to, but not exactly on, another
-     track of its net). Run DRC with unconnected items after each pass, not only at the end; if the count rises,
-     take the board from the step before for that net.
+   - **Every clean-up tool runs the clean-up guard on its own output** (`bdgen/cleanup_guard.py`;
+     `knowledge/routing_practice.md`, "The clean-up guard"): a net it opened (a near-T or T junction left in the
+     air), locked copper it moved, a pair re-drawn one half at a time, or a pair skew or length group pushed past
+     its tolerance (a straightened serpentine) is put back as it was; `OUT.guard.json` says which. Pass the layout
+     requirements with `--layout-spec` (JSON in KiCad's Python; `LAYOUT_SPEC` for the pipeline), or the guard
+     knows only `*_P`/`*_N` pairs and no length groups. Pairs are left alone by redraw45, angle_fix and
+     octi_reroute. Still run DRC with unconnected items after each pass: if the count rises anyway, take the
+     board from the step before and report the case (a guard that missed it is a bug).
    - **On a dense or analysed board, put a guard in front of the apply step** (`knowledge/routing_practice.md`,
      "Guards a route tidier needs"): per edit group, refuse a connectivity change, longer or narrower power copper,
      copper into another net's pour, a sharper corner or new U-turn, a redrawn stub, a via near a board-level mask
@@ -149,8 +164,9 @@ A layout is finished when all of these hold:
 3. **Dead ends.** A dangling report is copper going nowhere. A locked piece that dangles after a re-route is
    usually a branch of the copied cell whose continuation you moved. Remove it explicitly, list it, and check
    that the next segment does not dangle in turn.
-   KiCad also reports a track that another one joins in mid-segment: split the T-junctions first, remove one piece at
-   a time and keep any whose removal opens a net.
+   KiCad also reports a track that another one joins in mid-segment (or that runs past a T to a free end):
+   `rm_dangling.py` puts back any net its round opened (the clean-up guard); run DRC and it again until nothing
+   dangles, and trim an overshoot past a T by hand.
 4. **Designators** re-placed, clear of pads and each other on their own side. Designators that fit nowhere stay
    on the Fab layer and are listed.
 5. **Route metrics** (`tools/route_metrics.py`). What the scripts cannot clear, typically 20 or so places,
@@ -214,8 +230,13 @@ State:
 | `tools/tidy_pipeline.sh` | tidy, then rounds of redraw45, angle_fix, octi_reroute, with opens and metrics per step |
 | `tools/stitch_pads.py` | stub and via to the plane for SMD pads on plane nets (shapely) |
 | `tools/hop_router.py` | closes open connections one at a time, hand-style, around locked copper (numpy) |
+| `tools/fanout_stuck.py` | via and straight stub at the nearest free site for ends stuck on their layer; `--remove-unused` (numpy) |
+| `tools/fanout_rip.py` | fanout_stuck plus via in pad, neck stubs and taking up other nets' unlocked copper in the way (`--max-victims`) (numpy) |
+| `tools/move_reroute.py` | moves two-pad parts whose pads block stuck ends' via sites, with their own copper; decaps stay near their pin |
+| `tools/length_tune.py` | serpentines on a KiCad board: one track (`--add`) or a pair with coupled bumps (`--pair`) |
 | `tools/copy_net_copper.py` | keep a net's proven route from another version of the board |
 | `tools/clear_spot.py` | clear spots for a via or a moved footprint (shapely) |
+| `tools/via_shrink.py` | shrink unlocked vias to a smaller size only where every own-net contact survives |
 | `tools/hole_spot.py`, `tools/hole_keepout.py` | mounting-hole spots, copper keep-outs round the holes |
 
 The tools marked shapely need it inside KiCad's Python: `--pylib DIR` or `BDGEN_PYLIB`, see

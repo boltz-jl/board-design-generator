@@ -40,7 +40,7 @@ jobs:
           # The distribution's own KiCad can outrank the PPA's: pin the PPA, then check the major version.
           printf 'Package: *\nPin: release o=LP-PPA-kicad-kicad-${{ matrix.kicad }}-releases\nPin-Priority: 1001\n' | sudo tee /etc/apt/preferences.d/kicad-ppa
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends kicad kicad-symbols kicad-footprints
+          sudo apt-get install -y -q --no-install-recommends kicad kicad-symbols kicad-footprints python3-numpy python3-shapely
           kicad-cli version
           want="${{ matrix.kicad }}"; got="$(kicad-cli version)"; [ "${got%%.*}" = "${want%%.*}" ] || { echo "wrong KiCad: $got, wanted $want"; exit 1; }
           # A fresh install has no user library tables, so ERC reports every library symbol; give it KiCad's defaults.

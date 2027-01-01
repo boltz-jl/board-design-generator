@@ -255,7 +255,10 @@ Gates proposed after a board passed "DRC" with fab-rule violations and an unfini
 - [ ] Check every footprint's side against its pads' layers (a footprint declared on F.Cu with B.Cu pads is
       invisible to DRC and lands on the wrong side of the position file).
 - [ ] Treat a schematic-parity net conflict as a failure, not a warning.
-- [ ] Stub removal that checks connectivity after each deletion (blind deletion of dangling stubs opened a net).
+- [x] Stub removal that checks connectivity after each deletion (blind deletion of dangling stubs opened a net):
+      `tools/rm_dangling.py` runs the clean-up guard after each round and puts back every net that opened
+      (`bdgen/cleanup_guard.py`, regress case `cleanup-guard-rm-dangling-t`). Left: trim the overshoot past a T
+      instead of keeping the whole track.
 - [ ] `route_metrics.py` targets (0 jogs, odd angles, acute and unmitred corners) as a routing-stage gate.
 - [ ] `fab_outputs.py --vendor jlc`: a rotation-correction table for packages whose zero rotation in JLC's library
       differs from KiCad's (checked by hand in their DFM preview today).
@@ -274,16 +277,52 @@ complete on this board.
       plan leaves 0.08 mm between via pads and a 0.18 mm grid cannot represent
       it. Wants a dogbone fanout generator on the package lattice, not a general
       router.
-- [ ] **Coupled pairs fail where they escape a BGA.** The route stage
-      (`pipeline.route_stage`, `bdgen/layout/pairs.py`) couples a pair only if
-      a trunk fits within 4 mm of each end's pad midpoint and single-net
-      breakouts reach it; on the example most fallbacks are "no breakout from
-      U1.<ball> to the trunk" or "no trunk path". Wants a pair-aware escape:
-      the two balls' dogbones planned together, the trunk launched from the
-      escape vias. Measured on the example: 10/8/11 of 40 pairs coupled
-      (seeds 0/1/2); seed 0
-      of the 30 not, 15 found no breakout from a ball to the trunk, 9 no trunk
-      path, 5 a trunk corner that did not fit, 1 no branch.
+- [ ] **The route stage is not yet at the router alone on every seed.**
+      Measured 2026-12-31 with the pair-aware escape (`bdgen/layout/pairescape.py`),
+      bundled example, seeds 0/1/2, one cached placement per seed for both
+      columns, the #16 router settings (impedance-plan widths, layers, gaps; no
+      fanout, no plane vias):
+
+      | seed | router alone | route stage | pairs routed / coupled | max skew | time | gate |
+      |---|---|---|---|---|---|---|
+      | 0 | 64.47 % (245) | 65.00 % (247) | 22 / 14 | 0.0005 mm | 846 -> 957 s | 1 found, 1 net taken up |
+      | 1 | 67.37 % (256) | 63.16 % (240) | 21 / 14 | 2.03 mm | 698 -> 1373 s | 0 |
+      | 2 | 68.16 % (259) | 68.16 % (259) | 21 / 16 | 4.62 mm | 944 -> 1490 s | 0 |
+
+      Mean 66.67 % -> 65.44 % (-1.2 points; #16 was -2.9 on its placements).
+      Coupled 14/14/16 of 40 (#16: 10/8/11). Router alone leaves max skew
+      9.9/8.6/11.1 mm. Seed 1 is 4.2 points down. On seed 0, splitting the
+      stage: pairs first but not coupled 66.32 %, plus critical nets first
+      66.05 %, plus coupling 65.00 %: ordering pairs first is worth +1.9,
+      critical-first -0.3, coupling -1.05 (a coupled pair takes a wider
+      corridor). Seed 1 has not been split this way; it is where the loss is.
+      Uncoupled pairs: no trunk path 18/23/16, breakout 6/2/7, branch 2/1/1.
+      KiCad 10 DRC under the fab rule file, all three stage boards: 0
+      clearance, short, hole-clearance or hole-to-hole findings; 71 errors
+      each, all of them annular_width 36, drill_out_of_range 17 and
+      copper_edge_clearance 18, identical on every seed (footprint and
+      placement findings, not routing).
+- [ ] **What the router leaves for clean-up** (same three boards,
+      tools/tidy_routes.py --cl 0.10 --hole-cl 0.20, then tools/route_metrics.py):
+      right-angle corners 1547/1313/1655 -> 617/518/609 (716/594/801 mitred),
+      vertices removed 116/138/153, jogs 140/149/249 -> 169/144/252 (the pull
+      pass does not remove stair steps, and mitring adds short legs), odd
+      angles 16/13/15 -> 17/13/16. DRC errors unchanged (71), unconnected
+      unchanged (499, KiCad's capped count), track_dangling 2/8/4 -> 7/10/8
+      (warnings). A jog-removal pass, and a router that does not lay stair
+      steps, are what is left.
+- [ ] **Breakouts at small two-pad parts still fail.** On the synthetic board
+      with the far ends at 0402 resistors, 1-3 of 4 pairs fail "no breakout
+      from R<n>.1 to the trunk" even after the trim retry, with escapes or
+      without. The trunk launch is chosen by distance to the pads' midpoint
+      only; it wants the launch on the side the pads face, and a breakout
+      search that may take a via near the trunk end.
+- [ ] **No trunk path** (18/23/16 of the uncoupled pairs on the example,
+      seeds 0/1/2, with the pair escape; mostly a bus of expansion-connector pairs and the
+      magnetics pairs): every layer is tried, but a trunk never changes layer,
+      and pairs of one bus are taken in name order, so earlier trunks wall in
+      the later pairs' balls. Wants a via pair in the trunk search and an
+      escape order for a bus (outer balls first, or channel assignment).
 - [ ] **Coupled trunks are single-layer and rectilinear.** A trunk never
       changes layer (only breakouts do), and runs 0/90 only: the router's
       4-way lattice. Inside corners give the inner half 2 x pitch less per
@@ -298,13 +337,10 @@ complete on this board.
       `tools/hop_router.py`, `tools/stitch_pads.py` and `tools/rm_dangling.py`
       need a written board; run them through the harness stages after
       `write_pcb`.
-- [ ] **The stage routes less of the example than the router alone, and is
-      slower.** Seeds 0/1/2, same placement each: router alone 68.95/70.00/
-      67.11 % (mean 68.69), route stage 67.11/64.74/65.53 % (mean 65.79), at
-      1.6-2.6x the time. Pairs and group nets go first and a coupled pair needs
-      a wider corridor than two single-ended halves. Max intra-pair skew
-      7.66/21.09/18.14 -> 3.89/0.0004/13.98 mm; the residue is pairs the tuner
-      found no free straight run on.
+- [ ] **The stage is slower than the router alone**: 1.1/2.0/1.6x on seeds
+      0/1/2 (2026-12-31), most of it in coupled-pair searches that fail (every
+      layer, two windows, three trunk-end trims). Cap the attempts for a pair
+      whose first layer finds no trunk path at all.
 - [ ] **The example declares no skew tolerance or length group**, so every
       pair is reported unchecked. Add `routing:` to
       the example's `*_layout.yaml` once the budgets have a source.
@@ -337,25 +373,80 @@ complete on this board.
       every count in DECISIONS comes from. Found while measuring D-046, which
       enforces the correct number and adds none of its own. Fixing the router
       changes its via lattice and therefore every completion figure in D-044.
+- [ ] **A window router for completion (negotiated congestion).** `tools/hop_router.py` routes one connection at
+      a time; re-routing a window it has cleared ends worse than the window was, because the first nets take the
+      channels the later ones need (measured on a dense 8-layer board with two BGAs: a window of slow nets taken
+      up and re-laid greedily raised the board's opens by about a tenth). Design, to build as
+      `tools/window_router.py` on hop_router's pieces:
+      1. *Take up.* In a window `--win x0,y0,x1,y1`, every unlocked track and via whose extent lies wholly inside
+         it, of nets that are not skipped, not pair halves, not plane nets and not of a skipped class
+         (`classify` in hop_router). Locked copper, pads, holes, zones, rule areas, the edge and everything
+         crossing the window's edge stay as fixed obstacles. Detach as hop_router's rip-up does (net 0, moved
+         away), never `Remove()`.
+      2. *Connections.* Each affected net's clusters joined by its spanning tree (`mst_edges`), restricted to
+         connections with both ends inside the window; plane nets tie to a via dropped in their plane's fill.
+      3. *Shared grid.* One frame for the window (hop_router `Frame`), per layer: a fixed-obstacle mask per net
+         class (built once with `near_mask`, the BGA neck-down and `--bga-via` as in `Router.route`), and an
+         occupancy count per cell of the routes of this iteration, dilated by each net's clearance plus half
+         width.
+      4. *Negotiate* (McMurchie and Ebeling, PathFinder, FPGA 1995). Each iteration routes every connection with
+         A* where a cell costs `(base + history) x (1 + pres_fac x present use by other nets)`; after the
+         iteration, `history += overuse` on cells still shared and `pres_fac *= 1.5..2`. Stop when no cell is
+         shared or after N iterations. `astar` gains an optional per-layer cost array (float32, H x W) and
+         otherwise stays as it is.
+      5. *Commit or drop.* Connections still in conflict are dropped, most-conflicted first, until none is.
+         Write the rest into a group `window_router`, refill, check each route with `exact_ok`, then the board
+         gate: the window's opens fell, no net has more opens than before (inside or outside the window), no
+         pour has more islands (`zone_islands`, `guard_islands`), no new DRC finding of any type. Otherwise put
+         every taken-up item back and report the window unchanged.
+      Tests: a synthetic window where greedy order fails (two nets that must cross over each other's shortest
+      paths on two layers) and the negotiated pass closes both; a window whose result is worse is left as it
+      was; locked copper inside the window untouched.
 - [ ] **No 3W rule in the router.**
 - [ ] **Pair stair steps are not tidied.** `tools/tidy_routes.py` gives impedance
-      pairs the exact snap fixes only; redrawing a pair's grid steps needs both
-      lines string-pulled together at their gap (knowledge/routing_practice.md).
+      pairs the exact snap fixes only, and since 2026-12-30 `redraw45.py`,
+      `angle_fix.py` and `octi_reroute.py` leave pairs alone too (re-drawn one half
+      at a time they lost their coupling; the clean-up guard reverts a pair that
+      loses it). Redrawing a pair's grid steps needs both lines string-pulled
+      together at their gap (knowledge/routing_practice.md).
+- [ ] **Clean-up guard follow-ups** (`bdgen/cleanup_guard.py`): treat the members
+      of a KiCad tuning pattern (`generated` objects) as matched without a layout
+      spec; let `fixers._step_tidy` pass the design's layout spec to the pipeline;
+      check the guard against KiCad's own unconnected count on a dense routed
+      board (it was compared on synthetic boards only).
 - [ ] **The routing-practice checks are not rules.** Outer-layer run length,
       stair steps, overlap-only joints and loops on signal nets are measured by
       `tools/route_audit.py`, `tools/overlap_joints.py` and
       `tools/prune_loops.py --list`, not by the rule engine; wire them into
       `design-check` with the limits as rule parameters.
-- [ ] **The tidy and move tools have no tests.** Run them on the example's routed
-      board in `tests/` (counts before and after, DRC unchanged).
+- [ ] **The move tools have no tests.** The clean-up tools (tidy_routes, redraw45,
+      angle_fix, octi_reroute, rm_dangling) are run in KiCad on small synthetic
+      boards by `tests/test_cleanup_guard.py`; the move tools are not, and nothing
+      runs them on the example's routed board (counts before and after, DRC
+      unchanged).
 - [ ] **No teardrop step.** Teardrops are added by hand in KiCad as the last
       step; a scripted pass would make them part of the flow
       (knowledge/pcb_standards.md).
 
+## Findings from a private 14-layer SoC board (2027-01)
+
+- [ ] `kicad_pcb` emitter: bottom-side footprints fail KiCad's `lib_footprint_mismatch` (knowledge/kicad_python.md);
+      write flipped pads as KiCad's own flip does and add a test that round-trips a bottom 0402 and a QFN.
+- [ ] `BoardBuilder.capacitor` owner default: the rail's source. Consider the most recently placed active part with a
+      pin on the capacitor's net before the rail's source, or a rule that flags a regulator owning capacitors on a
+      rail with a larger load (knowledge/placement.md, "Block placement of a whole board").
+- [ ] PolarFire SoC device model: VDD and VDDA accept only 1.05 V (1.02-1.08); the 1.00 V operating point is
+      valid and is reported as an error. Model both operating points.
+- [ ] readable engine: the LMR33630ADDAR style names one GND pin where the data sheet's pin table has PGND and AGND.
+- [ ] `bdgen check`: no waiver for a rule error (a known, reviewed finding stays an error on every run).
+- [ ] readable engine: with about 60 sheets the root sheet's block grid runs past the A3 frame.
+
 ## Missing rules
 
-- [ ] `layout.decap_distance`, `layout.decap_wrong_side` -- an assigned
-      decoupling cap too far from its pin, or on the far face directly under it.
+- [ ] `layout.decap_distance`, `layout.decap_wrong_side` for *derived*
+      pairs -- an assigned decoupling cap too far from its pin, or on the far
+      face directly under it. A *declared* pair is checked by
+      `layout.decoupling` (distance to a named pin, same side unless allowed).
 - [ ] `layout.switcher_loop_area` -- input-cap loop area on each DC-DC.
 - [ ] `layout.diff_pair_skew`, `layout.return_path`, `layout.unrouted`. On a routed
       board, skew, pair gap and length groups are checked by `route.pair-skew`,
@@ -383,6 +474,37 @@ complete on this board.
       `output` or `passive` instead of `power_out` (common in generated and
       vendor symbols) hide the power tree; the walk above uses pin names
       (VOUT, SW, LX) as the fallback.
+
+## Placement contracts (`bdgen/layout/contracts.py`)
+
+Declared in the requirements YAML (`clusters`, `critical`, `envelopes`,
+`matched_groups`, `regions` with `pack: false` / `max_height_mm`, `between`
+with `fraction`), each with a rule and a cost term. Left:
+
+- [ ] **No stage chooses a rotation or side for a contract.** Matched rows,
+      mirror pairs and a decoupling cap's side are reported only; the repair's
+      lattice tries 0 and 90 degrees. A discrete sweep scored on
+      `contracts.part_excess` would close it.
+- [ ] **The repair ranks ties by reference.** Both parts of a decoupling
+      contract carry the same excess, so the IC can be moved to its capacitor.
+      Break ties by courtyard area (smallest first) -- after measuring on the
+      bundled example over 5 seeds, since proximity ties go the same way.
+- [ ] **Heights from footprint 3D models.** Envelopes and height limits use the
+      declared `height_mm`, then the package table. Reading the model's extent
+      (STEP/WRL bounds) would cover parts the table does not.
+- [ ] **The legaliser keeps tall parts out of an envelope's bounding box**, not
+      its polygon (the rule measures the polygon). An L-shaped envelope costs
+      board area until the keepout machinery takes polygons.
+- [ ] **The incremental gate runs the contract rules in full on every call**
+      (they are not decomposed per unit). Cheap with a handful of contracts;
+      decompose per contract if a design declares many.
+- [ ] **Route-stage checks for two contracts.** `crystal` checks the straight
+      path at placement; a routed trace of another net under the crystal is not
+      checked. `esd_first` measures pad to pad, not along the routed net.
+- [ ] **A cluster's region is a rectangle in board fractions**, like every
+      region; polygons are envelopes only.
+- [ ] **Not swept:** `Weights.contracts` (20) and `contracts.DISCRETE_EXCESS`
+      (5 mm-equivalent) are chosen, not fitted.
 
 ## Reachability
 
@@ -432,6 +554,37 @@ complete on this board.
       the design's context; a read-back of positions, sides and rotations
       into the design's `Layout` would let the repaired board be routed with
       pairs coupled and lengths tuned.
+- [x] **Routability estimate: wire the cost into a placer and measure it.**
+      Done as `bdgen/layout/routefield.py` (opt-in `route_weight` /
+      `routability: placement_weight`): global placer, legaliser searches and a
+      gated relief pass. Measured on the estimate over 3 seeds
+      (knowledge/placement.md). Left:
+- [ ] **Routability objective: score it on routing completion.** The gains
+      are on the estimate, which is also the objective. Route each seed with
+      and without (`stop_after="route"`) and keep completion and opens.
+- [ ] **Routability objective: weigh a congestion cell by its overflow, not
+      only its ratio.** The capped ratio price let one near-zero-supply cell
+      (ratio 106) take a seed's congestion overflow from 28 to 76 mm.
+- [ ] **Routability objective: sweep `placement_weight` and
+      `legalize_scale`** over 5 seeds (1 and 0.25 were chosen on 3).
+- [ ] **Corridors: one axis-aligned band each.** An L-shaped bus needs two
+      corridors or a `box_mm`; the legaliser keeps parts out of the band at the
+      end parts' global positions, not where legalisation leaves them.
+- [ ] **Escape budget: count sites per pin, not per region.** The check pools
+      legal via sites in the IC's ring; a pin whose own side is walled in can
+      still pass while the other sides have room.
+- [ ] **Routability estimate: validate on a fresh routed example.** It has been
+      scored against an older routed result of the example (no signal beyond
+      pad density) and a private board (pads in hot cells open about twice as
+      often). Run `bdgen routability --drc` on each route-stage result a
+      benchmark produces and keep the `vs_router` numbers.
+- [ ] **Routability estimate: per-pad escape, not only per cell.** A pad's
+      own nearest via sites and outer-layer exit (the "stuck pin" of
+      knowledge/routing_completion.md) is the unit routing fails on; a 2.5 mm
+      cell averages it away. The same rasters can answer it per pad.
+- [ ] **Routability estimate: the ring model ignores ball order inside a ring
+      and depopulated balls.** It counts a ring's channels from the grid's
+      size, and which balls of a ring go inner is taken in pin order.
 - [ ] **`graph.infer_domains()` has no `high_speed` domain.**
 - [ ] **`legalize` can report a false `still_overlapping`.** Final overlap is
       0.000 and KiCad agrees, but `_free_space_search` can fail mid-flow for a

@@ -69,9 +69,17 @@ Any of them can move a part, a via or a pour. After such a change, re-run the st
 route metrics), then the analyses that change touches.
 
 Before the runs (`knowledge/kicad_python.md`, `knowledge/simulation_tools.md`):
+- Run `tools/power_audit.py` on the routed board and settle its findings first (power at signal width, shared
+  ground vias, copper under connectors, vias in pad rows, detours): each one moves copper the analyses would
+  measure (`knowledge/routing_practice.md`, "Post-route power audit").
+- List every analog pair and current loop, and check that forward and return run together from connector to connector:
+  a track-by-track coupling run does not see a wide loop (`knowledge/analysis_checklist.md`, "When a check passes
+  and the board is still wrong").
 - Save the board refilled with its project `.kicad_pro` and `.kicad_dru` beside it, and let the analyses read the
   stored fills; a refill without the project rules gives different copper.
 - Under a memory cap, set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
+- openEMS models: least line spacing, a mesh line on the source plane, the end criterion met, and the result repeated on
+  two finer meshes (`simulation_tools.md`, "Full-wave EM with openEMS").
 - ngspice T-line channels: REL = ABS = 10 with the small time step, checked against the default on one link.
 - Loop and PDN scripts read compensation and bank parts from the netlist; power-down checks load the core
   regulator; MLCC DC bias from the exact part's curve.

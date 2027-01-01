@@ -89,6 +89,8 @@ own a part of the board.
 | Each BGA's ball field closed on the other side, except to its own decoupling, a clamshell partner on the same bus or a card standing above the board; feasibility judged by sites, not area density | rule | a `Keepout` (`bdgen/layout/blocks.py`) on the other side per BGA field, `Block.under_bga` for the decoupling; `knowledge/placement.md` |
 | **Blocks placed to suit the routing channels between them** | **missing** | the cut objective makes them adjacent; nothing reserves a channel |
 | **Region shapes other than rectangles** | **missing** | slicing floorplan, so L-shaped blocks are not expressible |
+| Named functional cluster kept together within a bounding size | declared + rule | `clusters:` (`max_size_mm`), `layout.cluster`; cost term `cost.contract_cost` |
+| Parts held inside a named region without being packed or locked | declared + rule | `regions:` with `pack: false` (cluster parts via `region:`), `layout.region`; fed to the region cost term and the legaliser's free-space search |
 | Repeated channels placed identically | declared | `Block.copy_of` (block placer): matched by connectivity (`match_copy`), same-size boxes; see `knowledge/placement.md` |
 | **Repeated channels routed identically** | **missing** | route the template's critical nets, then copy its copper: not built yet (KiCad's multichannel repeat-layout can do it by hand) |
 
@@ -112,7 +114,9 @@ clean. See D-048.
 | Declared areas do not overlap each other | rule | `layout.declared_features_disjoint` |
 | Shield cans clear of mechanical features | rule | `layout.can_clears_mechanical` |
 | Interface has enough contacts for its nets | rule | `layout.interface_capacity` |
-| Mating and insertion volume above a connector | partly derivable | `enclosure_height_mm - height_mm`; no dedicated per-connector rule yet, only the flat ceiling check |
+| Mating and insertion volume above a connector | declared + rule | `envelopes:` (polygon or box, side, `z_mm`), `layout.envelope`; a part whose height enters the volume is a violation |
+| Module overhang, connector body, enclosure rib or boss over the board | declared + rule | `envelopes:`, `layout.envelope`; the legaliser keeps tall parts out of the polygon's bounding box |
+| Height limit under part of the lid | declared + rule | `regions: {..., max_height_mm, side}`, `layout.height_limit`; the whole-board ceiling stays `layout.enclosure_height` |
 | **Cable bend radius and strain relief** | **missing** | |
 | Fiducials | rule | `layout.fiducial_coverage`, see section 7 |
 | **Tooling holes, panel rails** | **missing** | |
@@ -123,7 +127,8 @@ clean. See D-048.
 |---|---|---|
 | Input-stage regulators at the power entry | declared | `U21/U22/U31 -> J1`; **not derivable**, see below |
 | LDO/linear regulator near the load(s) it serves | declared (auto) | `constraints.auto_load_proximity()`; **not derivable**, see below |
-| Decoupling at the pin it serves | derived | ownership + the association cost term |
+| Decoupling at the pin it serves | derived | ownership + the association cost term; `place_blocks` reports recorded `decouples` owners that share no non-ground net with their part (`BlockReport.owner_mismatch`): treat any as a finding (knowledge/placement.md, "Placement tools") |
+| Decoupling at a named pin within a declared distance, same side unless allowed | declared + rule | `critical: [{kind: decoupling, cap, part, pin, max_mm, same_side}]`, `layout.decoupling` (pad to pad); a declared pair is not judged again by the `power.decap_distance` guideline |
 | Decoupling loop distance checked, not just placed | rule | `power.decap_distance`; pad-to-pad against a generic per-role guideline, explicitly **not swept or fitted** -- see the rule's own constant for why that distinction is stated rather than hidden |
 | Aux stays with its parent through legalisation, not just global placement | rule + partial | `legalize._pull_to_parents`; found via the carrier build specifically -- U28's own decoupling group stayed within 2 mm of it at global placement, then legalisation evicted U28 alone 73 mm across the board to resolve overlap and left the aux behind, capped at a **25 mm** pull-back radius that could never reach that far. Radius now defaults to the board diagonal. Fixed the general case (carrier's worst-bucket aux count 18 -> 11, median 8.04 -> 7.29 mm); **U28's own group is still stuck at ~90 mm** even with an unbounded radius, because no legal spot exists for it within reach of wherever U28 landed -- the real defect is that the eviction search moved the *parent*, not the small aux parts around it, and moving the parent that far is a much bigger position change than the problem needed. That eviction-quality question is not fixed here. |
 | Rail parent matches the wiring | rule | `power.rail_parent_matches_wiring` |
@@ -230,7 +235,8 @@ this placement defect wearing a plane problem's clothes.
 | Tuning network at the VCXO, not at the DAC | declared | `R39/C177 -> Y1` |
 | Clock generator near the ports it drives | declared | `proximity` |
 | Clocks away from the analogue chain | rule | `layout.domain_separation` |
-| **Crystal load capacitors adjacent to the crystal** | **missing** | ownership covers it only if the capture recorded it |
+| Crystal within a distance of the pins it drives, nothing unrelated on the path, guard band | declared + rule | `critical: [{kind: crystal, part, device, max_mm, guard_mm}]`, `layout.crystal`; parts on the crystal's nets (load capacitors) are allowed on the path and in the band |
+| **Crystal load capacitors adjacent to the crystal** | declared | as a `clusters:` entry (crystal and its load caps within a bounding size), or ownership if the capture recorded it |
 | **No clock trace under an unrelated part** | **missing** | routing -- height data exists now (`ctx.height`), the router does not |
 | **Clock ground return kept local** | **missing** | |
 
@@ -244,29 +250,32 @@ oscillator instead of the other way round.
 |---|---|---|
 | Converter close to the connector it drives | declared | `proximity`, RF nets at weight 60 |
 | Matched channel lengths | declared + rule | `matched`, `layout.matched_distance` |
-| Analogue and digital domains separated | rule | `layout.domain_separation` |
+| Analogue and digital domains separated | rule | `layout.domain_separation` (inferred domains, warning) |
+| Named sensitive parts a minimum distance from named aggressors | declared + rule | `critical: [{kind: analog, parts, aggressors, min_mm}]`, `layout.analog_separation` (courtyard gap, error) |
 | Shield can contents pre-placed inside their can | derived | `seed.preplace_cans()` |
 | High-impedance input network at its connector | derived | connector-wins ownership |
 | **Guard traces and guard rings** | **missing** | |
 | **Kelvin sensing on a reference** | **missing** | |
-| **Keep-out under an inductor** | **missing** | |
+| Keep-out under an inductor | declared + rule | an `envelopes:` entry over it on the other side, or `kind: analog` with the inductor as aggressor |
 
 ## 5. Digital interfaces
 
 | Practice | Status | Where |
 |---|---|---|
 | PHY or bridge at the connector it drives | derived | `cost.port_nets()`, weight 25 |
-| ESD array at the connector, ahead of the device | derived | port nets + ownership |
+| ESD array at the connector, ahead of the device | derived + declared + rule | port nets + ownership; checked when declared: `critical: [{kind: esd, part, connector, max_mm, nets}]`, `layout.esd_first` (pad to pad from the connector pad; no other part on the net nearer) |
 | Level translator between the two domains it bridges | declared | `between` |
+| Series terminator on the path, within a fraction of it | declared + rule | `between: [{ref, a, b, max_mm, fraction: [lo, hi]}]`, `layout.between` |
 | **Differential pairs placed as pairs** | **missing** | tagged in the netlist, unused by the placer |
 | Length matching within a bus | declared | routing: `routing.length_groups`, tuned by `pipeline.route_stage` |
-| **Termination at the receiving end** | **missing** | |
+| Termination at the receiving end | declared + rule | `between` with `fraction: [0.8, 1.0]` (receiver as `b`), `layout.between` |
 
 ## 6. Assembly and test
 
 | Practice | Status | Where |
 |---|---|---|
 | Consistent orientation within a footprint family | rule | `layout.orientation_consistency` |
+| A row of like parts at one rotation, aligned, at a pitch; mirror pairs about one axis | declared + rule | `matched_groups:` (`kind: row` or `mirror`), `layout.matched_group`; position terms in the cost, rotation reported only (no stage chooses rotations for it yet) |
 | Courtyard clearance honoured | rule | `layout.courtyard_overlap` |
 | Everything inside the outline and margin | rule | `layout.outside_board` |
 | Footprint corresponds to the part it belongs to | rule | `layout.footprint_package` |
@@ -324,6 +333,11 @@ separately when a part's height could not be resolved at all rather than
 silently skipping it. On the example board, all 431 parts resolve (415 by
 table, 16 needed new table entries added alongside this).
 
+Table patterns are searched anywhere in the footprint name, so a short word
+matches more than its family: `SMA` matched `Diode_SMD:D_SMA` (5.0 mm for a
+2.44 mm diode) until it was anchored to the start of the name. Anchor new
+rows and try them against the KiCad library names (knowledge/placement.md).
+
 Two of the four originally-named use cases turned out to already be
 resolved by an earlier fix, not by this one: the SO-DIMM socket's 1914 mm2
 courtyard and the carrier's apparently-worse wirelength were both the
@@ -332,19 +346,78 @@ footprints were generated. A height model would have caught the same defect
 a different way, but it was not what actually fixed it.
 
 **Deliberately not built, and why:**
-- **No-tall-parts-under-a-module / standoff clearance.** `CourtyardOverlap`
-  and `KeepoutRule` stay exclusive-only. Height data would let a rule permit
-  overlap when the shorter part fits under the taller one's standoff, but
-  that needs a second number (clearance-under-body, not just height) that
-  nothing in this codebase captures yet, and the motivating case for it was
-  the already-fixed footprint bug above -- so this waits for a real
-  motivating case, not a hypothetical one.
+- **No-tall-parts-under-a-module, between two parts.** `CourtyardOverlap`
+  and `KeepoutRule` stay exclusive-only: a part's own clearance-under-body is
+  still not captured, so one part cannot be allowed under another. The
+  declared form exists now: an `envelopes:` entry with `z_mm: [standoff,
+  top]` over the module's outline lets low parts sit under it and rejects
+  tall ones (`layout.envelope`).
 - **Pick-and-place/reflow-shadow clearance.** Needs a shadow-radius-per-
   height-difference figure from an actual process, which nothing here has
   measured. Inventing one would be exactly the mistake this project's own
   retrospective warns against -- a plausible-looking constant with no
   recorded conditions, the same failure `calibration.py` exists to catch.
   Wait for a real number before checking against one.
+
+## Placement contracts: how a declared intent is enforced
+
+The items marked **declared + rule** above that name `clusters`, `critical`, `envelopes`,
+`matched_groups`, an unpacked region or a height limit are placement contracts
+(`bdgen/layout/contracts.py`). Each one is measured once, by its own `findings()`, and that
+measurement is used four ways: the rule (stable id, error, message with where and by how much,
+`data["excess"]`), the cost term `cost.contract_cost` (summed excess, weight `Weights.contracts`) in
+global placement and in the legaliser's constraint step and repair, and stage 5's `true_penalty` and
+`constraint_excess`, so the gated repair moves parts to satisfy them and refuses a move that breaks
+one. Waive a finding as the DRC and routing waivers do: a `bdgen.verify.Waiver` whose `type` is the
+rule id, with a count and a reason, applied with `bdgen.rules.apply_waivers(report, waivers,
+prefix="layout.")`.
+
+Limits worth knowing before relying on one:
+
+- Distances are straight lines between pads; the routed length is the route stage's business.
+- `crystal` checks the straight path and a guard band at placement time; whether a trace of another net
+  is later routed under it is not checked.
+- Heights are the declared `height_mm`, else the package table; footprint 3D models are not read.
+  A part with no height data inside an envelope or a height-limited region is a warning, never a pass.
+- Rotations (a matched row, a mirror pair, a decoupling cap's side) are reported but no stage chooses
+  them for a contract; the repair's lattice tries 0 and 90 degrees only.
+
+## Block rules: the datasheet layout of a block in one line
+
+A block's layout rules (decoupling at the pin, a buck's input cap closest, inductor and feedback parts at their pins, a
+crystal at its device, TVS first at the connector, analog away from switching) are declared under `block_rules:` in the
+requirements file, one line per block. `bdgen/layout/block_rules.py` expands each into the placement contracts above
+with numbered limits (B1 decoupling by value, B2 buck, B3 crystal, B4 motor driver, B5 eFuse, B9 connector ESD, B14 CC
+resistors, B15 analog vs switching, B16 boost), and every finding names its rule ("[block rule B2]"). Use it for every
+regulator, driver, crystal and external connector before placing; override a limit in the block when the datasheet
+asks for a different one and say why in `note`. What a placement contract cannot express (FB on the side away from SW,
+SW copper area, via counts, copper under connector shells) is checked after routing.
+## Routability as a placement objective, corridors and the escape budget
+
+On a dense board the routing problem is usually **concentration, not size**: total demand can be a
+small share of capacity while most of the overflow sits in one area (round two BGAs joined by a wide
+bus that other nets must cross, or support parts packed under the IC they serve). Fixes after placement
+(moving passives, fan-outs) close little, so state the room before placing:
+
+- [ ] **Turn the objective on for a dense board**: `routability: {placement_weight: 1}` in the layout spec,
+      or `pipeline.run(..., route_weight=1.0, route_rules=...)`. The global placer and the legaliser then
+      descend the routability estimate's overflow (`bdgen/layout/routefield.py`: congestion price, via
+      price, escape-budget push); off by default. Pass `route_rules` (or `stack`) so the estimate uses the
+      board's signal layers and via rules, and compare `bdgen routability` before and after, with HPWL.
+- [ ] **Declare a bus corridor** where a wide bus runs between two parts and other nets must cross it:
+      `corridors: {name: {from: [U1, right], to: [U2, left], tracks: 32, layers: [...], nets: [...]}}`
+      (`layout.corridor`, an error). The placer, the legaliser (as a keepout at the end parts' global
+      positions) and stage 5's gate keep parts out of it; the routability estimate takes its tracks out
+      of supply and its own nets' demand out of demand, so crossing room is what is left.
+- [ ] **Check each IC's escape budget** after its support parts are placed: `layout.escape_budget`
+      (warning) wants one legal via site per signal pin within `escape_radius_mm` (1.5) of the courtyard,
+      after the plane-pad vias of the parts crowding it. A shortfall names the crowding parts; the
+      objective pushes them out of the ring.
+
+Limits: the objective is a frozen-price linearisation refreshed every 10 placer iterations, not a router;
+its gains are measured on the estimate, not on completion (knowledge/placement.md, "Routability as a
+placement objective"). BGA over-capacity depends on the package and the layer count, not on placement,
+and is not a placement term. A corridor is one axis-aligned band; an L-shaped bus wants two.
 
 ## When a placement looks wrong
 
@@ -461,7 +534,7 @@ pins, which only placement can leave free. On a 14-layer through-via board the l
 all sealed at an end while the fields they crossed were about 35% full. When placing:
 
 - [ ] each signal pin of a BGA, QFN or fine-pitch connector has a via site within 1 mm (dog-bone or in-pad),
-      counted on the placed board, before routing starts;
+      counted on the placed board, before routing starts (`layout.escape_budget` counts it per IC);
 - [ ] no part on the other side sits over a pad that may need an in-pad via;
 - [ ] passives on long single-ended nets have a via site per pin;
 - [ ] decoupling and pull banks are spread so their fan-out vias do not fence the IC they serve.

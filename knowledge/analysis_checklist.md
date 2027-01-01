@@ -1,3 +1,4 @@
+<!-- doc: title="Analysis and check checklist" status=current date=2027-01-01 owner=boltz-jl -->
 # Analysis and check checklist (items 1-25)
 
 The analyses a board needs beyond signal integrity and power delivery, and the stage each belongs to. Signal
@@ -81,6 +82,31 @@ electrical and post-layout checks. Items 1-19 left these out or left them to rel
 | 23 | **Reliability prediction** | 4 (first estimate), 8 (final) | failure rate per block with a named method (FIDES or MIL-HDBK-217F), over the operating profile (modes, temperature cycles); redundancy credited with its switch-over coverage | the calculated reliability meets the system's target, or the gap is stated with the fix; builds on items 9 and 14 |
 | 24 | **Mass and mechanical budget** | 4 | mass of the board, parts and enclosure; part heights per side against the slot or enclosure limits; mounting and fastener loads | inside the allocated mass and envelope with margin |
 | 25 | **Design document** | 4, 8 | one document that describes only the baseline design (no history, no superseded revisions): specification summary, design description (architecture, power, interfaces, mechanics with dimensions, stack-up and routing rules, parts list), one analysis chapter per discipline (items 1-24 that apply, each with method, assumptions, results against the requirement, status), stage status, open items, deviations register | every applicable item has a chapter with a result or an explicit "not applicable: reason"; post-layout results come only from the board that will be built (`design_document.md`) |
+
+## When a check passes and the board is still wrong (a private mixed-signal instrument, 2026-12)
+
+- **Judge the case the requirement states, and name it in the verdict line.** A heat-path limit applied with two
+  sources running. The script printed PASS for one source alone (just under the limit) and only mentioned the value
+  for both (over it). Compute the verdict from the worst case the requirement covers, and let the gate read
+  that line. *measured*
+- **Crosstalk (item 7): a track-by-track check sees neighbours, not loops.** It passed a detector pair and a coil
+  drive pair whose forward and return tracks ran apart from each other. A field solve of the two loops gave three to twelve times the pickup limit; with each track beside its return it was back under it. Before the coupling run, list
+  every analog pair and every current loop, and check that forward and return stay together from connector to
+  connector, through the plane and the connector field too. *measured*
+- **Coupling extraction: a cut-off is a result you chose not to see.** A 3 mm search window with a floor of 0.002 pF
+  hid a real pickup several times the limit; an 8 mm window without a floor found it. Widen both until the answer stops changing. Judge
+  the pickup after the receiver's own filter, and say so. *measured*
+- **Worst-case analysis (item 4): take an amplifier's output current from the table for your supply.** A design used
+  310 mA from the +/-12 V table for a part that runs at 5 V, where the same data sheet gives 184 mA. *reference: data
+  sheet tables; found in a review*
+- **Signal integrity: include the fab's impedance tolerance.** A source resistor that was clean at nominal impedance
+  overshot the receiver's rating with the board 15 % high; 47 ohm in place of 33 ohm cleared every corner. *measured*
+- **A line with several plug-in cards needs a resistor beside each socket.** One resistor at the driver cannot stop
+  reflections between the cards: 18 of 19 logic lines left the receivers' ratings and a clock crossed its threshold
+  twice. With a series resistor beside each socket all lines passed at 36 corners. *measured*
+- **A time-out is not a failed design.** Circuit runs reported as failed were cut off because the simulator's threads
+  fought over a few allowed cores ([power_simulation.md](power_simulation.md), `.options threads=1`). Report
+  "did not finish" apart from "outside the limit", and repeat those runs on free cores. *measured*
 
 ## How to use it
 

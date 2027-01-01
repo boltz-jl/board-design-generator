@@ -1865,20 +1865,24 @@ def find_python() -> str:
         "KICAD_PYTHON" % bindir)
 
 
-def run_cli(*args, timeout: int = 300) -> dict:
-    """Invoke kicad-cli and return {returncode, stdout, stderr, argv}."""
-    cli = find_cli()
+def run_cli(*args, timeout: int = 300, check: bool = False) -> dict:
+    """Invoke kicad-cli and return {returncode, stdout, stderr, argv, tool}.
+
+    ``check=True`` (DRC, ERC) runs the program bdgen/eda.py picks (env BDGEN_EDA: kicad, the default, or kelvin);
+    everything else (exports) always runs kicad-cli."""
+    from bdgen import eda
+    tool, cli = eda.check_cli() if check else ("kicad", find_cli())
     argv = [cli] + [str(a) for a in args]
     proc = subprocess.run(argv, capture_output=True, text=True,
                           timeout=timeout)
     return {"argv": argv, "returncode": proc.returncode,
-            "stdout": proc.stdout, "stderr": proc.stderr}
+            "stdout": proc.stdout, "stderr": proc.stderr, "tool": tool}
 
 
 def erc(sch_path: str, report_path: str = "", fmt: str = "json") -> dict:
     out = report_path or os.path.splitext(sch_path)[0] + ".erc.json"
     res = run_cli("sch", "erc", "--format", fmt, "--severity-all",
-                  "--output", out, sch_path)
+                  "--output", out, sch_path, check=True)
     res["report"] = out if os.path.isfile(out) else ""
     return res
 

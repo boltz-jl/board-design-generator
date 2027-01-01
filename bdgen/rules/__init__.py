@@ -162,6 +162,44 @@ class RuleSet:
         return rep
 
 
+def waiver_matches(w, v) -> bool:
+    """A waiver (``bdgen.verify.Waiver``, ``type`` = rule id) covers a violation when the rule matches and, if it
+    names refs or net globs, the violation involves one of them."""
+    import fnmatch
+    if w.type != v.rule:
+        return False
+    if w.refs and not set(w.refs) & set(v.refs):
+        return False
+    nets = getattr(w, "nets", ()) or ()
+    if nets and not any(fnmatch.fnmatchcase(n, g) for n in v.nets for g in nets):
+        return False
+    return True
+
+
+def apply_waivers(rep: Report, waivers, prefix: str = "") -> dict:
+    """Take the waived findings out of ``rep`` and say what happened, as the DRC waivers do: a waiver is a bound and
+    a reason. A waiver with no reason is refused; one whose count is exceeded waives nothing (every finding it would
+    cover stays reported, so the growth is seen). ``prefix`` limits it to rule ids starting so (``route.``,
+    ``layout.``). Returns ``{"waived": {rule: n}, "over_budget": {rule: [n, max]}, "refused": [why]}``."""
+    out = {"waived": {}, "over_budget": {}, "refused": []}
+    ws = [w for w in waivers or () if str(getattr(w, "type", "")).startswith(prefix)]
+    keep = list(rep.violations)
+    for w in ws:
+        if not str(w.reason or "").strip():
+            out["refused"].append("waiver for %s has no reason" % w.type)
+            continue
+        hit = [v for v in keep if waiver_matches(w, v)]
+        if len(hit) > w.max_count:
+            out["over_budget"][w.type] = [len(hit), w.max_count]
+            continue
+        if hit:
+            out["waived"][w.type] = out["waived"].get(w.type, 0) + len(hit)
+            ids = {id(v) for v in hit}
+            keep = [v for v in keep if id(v) not in ids]
+    rep.violations = keep
+    return out
+
+
 def standard_ruleset() -> RuleSet:
     from bdgen.rules import (electrical, power, fpga_io, decoupling,
                              integrity, layout, fabrication, provenance, bom)

@@ -29,7 +29,7 @@
 - **Superseded: one script per sheet, a short wire stub and a net label on every pin.** Connectivity by net
   name works for ERC and the netlist, but the result reads as machine-made (see above). Keep connectivity by
   net name inside the circuit code; draw the page from the plan. *measured, a private design, 2026-10;
-  superseded 2026-11*
+  superseded 2026-11* The engine that replaces it is `bdgen.readable` (see "The readable-schematic engine" below).
 - **Two layout passes**: the first measures each group's height, the second lays the columns out so groups
   do not split across columns.
 - **Every pin of a placed unit must get a net or an explicit no-connect**; fail the build otherwise. Unknown
@@ -58,6 +58,15 @@
   sees nothing wrong. Generate shared-line parts outside the loop; the `erc.parallel_pullup` rule flags two or
   more resistors from one signal net to the same rail. It also found a duplicated pull-up in this
   framework's own example. *measured, a private design, 2026-11*
+
+## Netlist equality does not prove the circuit
+
+A schematic gate that checks the KiCad netlist against the design pin by pin proves the drawing equals the design,
+nothing more. On a private board a backup controller's system load was wired to its input-disconnect pin instead of
+its supply pin: the gate passed (0 wrong pins, 0 ERC errors) and only an independent review, reading the data sheet's
+typical application drawing beside the design, found it. For every power IC, compare each connection with the data
+sheet's application circuit and pin description before the gate, and name the figure the circuit follows in the
+code. *observed, a private design, 2027-01*
 
 ## A pin typed "no connect" never reaches the board
 
@@ -143,3 +152,35 @@ text, wires through labels, notes full of internal references.
 - **Give every net with a design name a label on the drawing.** A net drawn only with wires gets KiCad's automatic name
   (`Net-(D1-K)`), so board parity fails although the pins agree. A netlist check that compares pin sets does not see it:
   compare the names too. (measured, 2026-12-26)
+- **Re-select the ordering code when you change a passive's footprint after placement.** The resistor
+  selector picks the code from value and footprint at `place()`; setting `inst.footprint` later (to move a
+  part to 0603 for power) left the 0402 code on a 0603 land, and the BOM check did not flag the mismatch.
+  Pass the footprint at placement, or call `passives.apply_to(inst, passives.select_resistor(value, fp))`
+  after the change. *measured: five resistors on one board, found by comparing BOM code and footprint*
+- **A divider is not a bias source for a gate that leaks.** Check the source impedance of a bias network
+  against the data sheet's worst-case leakage of the pin it drives: a few-kilohm divider into a GaN gate
+  that can leak milliamps moves the bias by volts. Use a regulator that can take the leakage as load.
+  *reference: GaN PA data sheet gate-leakage row; found in a schematic review*
+- **Check a log detector's slope sign before wiring its comparator.** Many RF log detectors' outputs fall
+  as power rises; an open-drain comparator wired with the detector on the + input then flags a fault at low
+  power. Write the trip power, the detector voltage at it and the comparator sense in the part note.
+  *observed: one board, caught in review before layout*
+
+## The readable-schematic engine (`bdgen.readable`)
+
+One engine for every unit: a bdgen design drawn page by page from the unit's page plan (`python -m bdgen.readable
+--design <generator.py> --plan <plan.py> --out <folder>`; plan interface in `bdgen/readable/run.py`). It writes the
+KiCad project, then checks KiCad's exported netlist against the design pin by pin, runs ERC and the drawing check.
+Unit-specific things stay in the unit's plan: pages, placement overrides, styles of its own parts, symbol units, the
+library and project names and the title block. Keep a unit's drawing changes in the engine only when they are generic
+(a recipe for a circuit kind, a data-sheet pin arrangement of a public part). *measured, a private design, 2026-12:
+moved from two design repos, the same 30 pages byte for byte, netlist 0 wrong pins, ERC 0*
+
+- **Fix the hash seed when comparing two generations.** The engine's results depend on set iteration order on a few
+  pages, so two runs of the same code can differ (`PYTHONHASHSEED` differs per process). Compare with
+  `PYTHONHASHSEED=0` on both sides, or compare the netlist (`python -m bdgen.readable.netcompare`), not the files.
+  *measured, 2026-12: 2 of 30 pages differed between two runs of one generator; identical with a fixed seed*
+- **Key a part's style so that it survives an MPN change.** Styles keyed by the generated symbol's name (the
+  sanitised MPN) are dropped without a word when the MPN changes, and the page overflows (a private design: 7 drawing
+  problems became 80 after one ordering-code change). Key the unit's own styles by the bdgen part key where you can;
+  the engine also reports every unit style entry that matched no drawn part. *measured, 2026-12*

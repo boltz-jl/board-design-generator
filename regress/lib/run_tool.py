@@ -27,6 +27,8 @@ def _opt(args, name):
 
 
 def fake_cli(args):
+    if "--version" in args:                         # bdgen/eda.py names the program in a gate's result line
+        return subprocess.CompletedProcess(args, 0, "fake kicad-cli (regress)\n", "")
     board = args[-1]
     base = os.path.splitext(os.path.basename(board))[0]
     out = _opt(args, "--output") or _opt(args, "-o")

@@ -1,3 +1,4 @@
+<!-- doc: title="System engineering: interfaces between units" status=current date=2027-01-01 owner=boltz-jl -->
 # System engineering: interfaces between units
 
 When a board is one unit of a system (a stack, a backplane, a set of harnessed boxes), each unit usually checks
@@ -117,6 +118,32 @@ power-off case is the one designers check; the reset cases are where the faults 
 - **Liveness lines need a pull too.** A toggled "I am alive" line from a supervisor floats while the supervisor
   is in reset, and noise edges can satisfy an edge-triggered monitor. Fit one pull and name it in the ICD.
 
+## Rule: a board that plugs into a bought kit is safe in every power state
+
+A converter board that plugs into an evaluation kit has supplies of its own, and the kit can be off, unprogrammed or
+unplugged at any moment. Reviews of a private design (2026-12) found these faults:
+
+- **Kit on, board off.** Control lines from the kit went straight to a synthesiser whose inputs are limited to its
+  supply plus 0.3 V. Put a buffer with Ioff inputs, powered from the board's own rail, on every such line. Its output
+  floats while it is unpowered, so pull each safety line to its safe level at the receiver. (See also the connector
+  rules in [placement.md](placement.md).)
+- **Board on, kit off.** 3.3 V outputs drove the kit's unpowered pins through 33 ohm. Sense the kit's rail with a
+  supervisor and let it enable the supply of the interface.
+- **The correction can add a fault of its own.** With the kit's rail then wired to a regulator's enable, the enable
+  stood at 3 V while the regulator's input was still 0 V, above its limit of the input voltage. Power the supervisor
+  from the board's supply, and pull its open-drain output up to the regulator's own input. Set its threshold above the
+  level that back-feeding through the kit's clamp diodes can hold. Review the corrected sheet as a new one.
+- **Kit unprogrammed.** A hazardous output had a 10 kohm pull-down, which can lose to the weak pull-ups that a
+  programmable device may apply before it is configured. Size it so that the device's largest pull-up current leaves the
+  line below the receiver's low threshold (often 1 kohm or so), and check that the driver can source the high level.
+  Where the output must follow a timing signal, make that inhibit in hardware on the board.
+- **One board supply before another.** An amplifier on the first rail drove an unpowered converter on the second
+  beyond its input limit. Enable the source's rail from the power-good of the rail it drives.
+
+Write a table with one row per line that crosses the connector or joins two rails, and one column per state: all on,
+kit off, board off, cable unplugged, kit unprogrammed, each rail alone, and supplies falling. Each cell states the level
+and what sets it, and is compared with the absolute maximum of the pin. *observed (found by review, not by a check)*
+
 ## Rule: each layer of a reset chain acts only after the layer inside it
 
 Where an ICD defines a reset chain (on-chip recovery, board supervisor, power-unit monitor, ground timers), check
@@ -133,6 +160,46 @@ dead circuit (an open series resistor leaves a protection input floating). Gener
 from the schematic's DNP flags, compare it with every BOM line that says "DNP", "fit only if" or "optional", and
 list next to it the parts on the same BOM line that must be fitted. A fitted part that the ICD forbids (a second
 pull-up on a safety line) is a reject criterion at inspection, not a note.
+
+## Rule: a watchdog that power-cycles a domain is armed only after that domain's reset is released
+
+An external watchdog on an always-on rail that, on time-out, power-cycles the domain it watches must not start
+timing until that domain is up and out of reset. Otherwise it times out before the processor can serve it
+(here a fraction of a second after power-up, while the domain's own power-good delay alone held it off for several seconds),
+power-cycles the domain, restarts the delay, and repeats: the domain never comes up, at first power-up or after any
+time-out, and a remote power cycle from another unit only restarts the same loop. Drive the watchdog's enable from
+the domain's reset release (with a pull that keeps it disabled while undriven), set its period above the inner
+layers' worst recovery plus boot (the reset-chain rule above), give its input a pull, latch the cause for
+telemetry, and give ground programming a way to hold it off (a contact the test cable grounds), because a
+processor held by a debugger does not serve it. *observed (found by a schematic review, not by a check), a private
+design, 2026-12*
+
+## Rule: a "restartable" safety time-out must restart its period, not only its output
+
+A time-out that removes a hazardous output (for example a transmitter's maximum on-time) must restart its full
+period on every refresh. The LTC6991 (TimerBlox low-frequency oscillator) is not such a timer: its RST pin resets
+only the output latch; the oscillator's phase is unchanged, so after a restart the remaining time is anywhere from
+zero to half a period, and without restarts the output keeps toggling and gives permission back by itself every
+period. Its DIV pin also has a dead band between codes: a divider exactly on a code boundary leaves the polarity
+undefined. Use a counter that the refresh pulse resets (clocked by an oscillator), latching the expired state until
+the next refresh, and bench-test both cases: no refresh, output off within the period; refresh, full period
+again. *reference: LTC6991 datasheet Rev. D, "RST Pin and Polarity" and Table 1; found by a review of a private
+design, 2026-12*
+
+## Schematic checks a review found that the rule engine does not make yet
+
+Two review findings on a private design (2026-12) are mechanical enough for a rule; until they are (BDG-O-006,
+BDG-O-007), check them by hand at stage 3:
+
+- **A net whose only drivers are open-drain outputs needs a pull-up.** Three comparators with open-drain outputs
+  were drawn as push-pull; one could never signal high, and a gate-before-drain interlock read a floating input.
+  The ERC drive rule (`erc.net_drive`) accepts an open-drain driver as a driver and does not look for the pull. Type each output
+  from the datasheet's output stage (the open-drain and push-pull members of one family share a pin-out), then
+  check every open-drain net for exactly one pull resistor.
+- **A pull-up rail above the absolute maximum of any pin on the net.** An enable pin rated 6.5 V and a supervisor
+  output rated 6 V were pulled straight up to an input bus above 12 V by one resistor. Compare every pull-up's rail
+  (maximum, not nominal) with the absolute maximum of each pin on its net; use a divider or a lower, always-on
+  rail. *observed, both*
 
 ## Rule: compare values and do-not-populate marks on the board with the netlist, not only pads and nets
 

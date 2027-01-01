@@ -10,6 +10,10 @@ goes through :func:`run_fixer`, which never lets the tool near the design's boar
 3. the tool writes ``after/``; if it changed the design's board anyway, the board is put back (``rolled-back``);
 4. **scope**: the two files are compared item by item (``bdgen.pcb_diff``). Refused if a locked item was removed or
    changed, or if any change is of a kind the fixer may not make (a via fixer moving a footprint), or nothing changed;
+   items without a uuid (boards from older writers) are matched by content, so KiCad's first save is no change;
+   then, when tracks or vias changed, the **clean-up guard** (:mod:`bdgen.cleanup_guard`, no KiCad): refused if a
+   net's copper falls into more pieces, locked copper moved, or a declared pair or length group got worse (opt
+   ``layout_spec``: the layout requirements naming them);
 5. **guard**: DRC counts the result. Refused if the unconnected count, the error count, the warning count or the
    count of any single violation type rose; also when either count is unknown (no kicad-cli);
 6. ``auto``: the result replaces the board (the old one stays in ``before/``). ``propose``: the board is left alone
@@ -41,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import pcb_diff
+from . import cleanup_guard, pcb_diff
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -241,6 +245,9 @@ def _opts_board(vid, raw, board):
 
 
 ROUTE = ("route.jog", "route.odd-angle", "route.acute-corner", "route.right-angle-corner")
+# Track fixers may change zone fills: a pour refilled round moved copper is a consequence, not an edit of its own
+# (the outline and settings of a zone stay out of scope), and the guard's DRC refills both boards before it counts
+# (BDG-O-014: tidy-routes was refused on the example for 250 changed fills).
 
 REGISTRY = {f.name: f for f in [
     Fixer("stitch-pads", ("drc.unconnected", "route.plane-pad-via"), 0.8, frozenset({"via:add", "track:add"}),
@@ -252,13 +259,16 @@ REGISTRY = {f.name: f for f in [
           "a declared zone with no fill: KiCad's own filler, the fill spliced back; changes fills only",
           _step_fill, _opts_board),
     Fixer("tidy-routes", ROUTE, 0.75,
-          frozenset({"track:add", "track:remove", "track:change", "via:change", "group:change"}),
+          frozenset({"track:add", "track:remove", "track:change", "via:change", "group:change",
+                              "zone-fill:change"}),
           "tools/tidy_pipeline.sh (tidy_routes, redraw45, angle_fix, octi_reroute)",
-          "route-style counts on unlocked copper; the pipeline's passes are each clearance-checked, and the guard "
-          "catches the near-T openings and clearance breaks it has caused (BDG-O-002)",
+          "route-style counts on unlocked copper; the pipeline's passes are each clearance-checked, every pass "
+          "reverts the nets it opened or whose locked copper, pair or length budget it broke (bdgen/cleanup_guard.py), "
+          "and the DRC guard catches the clearance breaks left",
           _step_tidy, _opts_board),
     Fixer("rm-dangling", ("drc.track_dangling", "drc.via_dangling"), 0.6,
-          frozenset({"track:remove", "via:remove", "group:change"}),
+          frozenset({"track:remove", "via:remove", "group:change",
+                              "zone-fill:change"}),
           "tools/rm_dangling.py IN OUT DRC.json --nets NET",
           "dangling tracks and vias as KiCad's DRC reports them, on the finding's nets only, locked copper kept. "
           "Propose: on a partly routed board a fan-out via of a net not routed yet is reported dangling and is "
@@ -266,12 +276,14 @@ REGISTRY = {f.name: f for f in [
           _kicad_tool("rm_dangling.py", _before, _after, lambda c: c.drc_before, "--nets", _opt("nets", "*")),
           _opts_dangling, ("nets",)),
     Fixer("angle-fix", ("route.jog", "route.odd-angle", "route.right-angle-corner"), 0.6,
-          frozenset({"track:add", "track:remove", "track:change", "via:change", "group:change"}),
+          frozenset({"track:add", "track:remove", "track:change", "via:change", "group:change",
+                              "zone-fill:change"}),
           "tools/angle_fix.py IN OUT",
           "small moves of unlocked vias and joints to 0/45/90; one pass of the tidy pipeline, offered alone when "
           "the whole pipeline was refused",
           _kicad_tool("angle_fix.py", _before, _after), _opts_board),
-    Fixer("redraw45", ROUTE, 0.5, frozenset({"track:add", "track:remove", "track:change", "group:change"}),
+    Fixer("redraw45", ROUTE, 0.5, frozenset({"track:add", "track:remove", "track:change", "group:change",
+                              "zone-fill:change"}),
           "tools/redraw45.py IN OUT",
           "re-draws a window of a wrong chain at 0/45/90; may lengthen a net by up to --slack mm, so a person "
           "checks matched lengths",
@@ -352,10 +364,19 @@ def find_cli(py=None):
     return cli
 
 
+def guard_cli(py=None):
+    """The program for the guard's DRC: Kelvin when BDGEN_EDA=kelvin (bdgen/eda.py; a bad value or a missing Kelvin is
+    an error, as in drc_gate), else kicad-cli as find_cli finds it."""
+    from bdgen import eda
+    if eda.choice() == "kelvin":
+        return eda.check_cli("kelvin")[1]
+    return find_cli(py)
+
+
 def drc_counts(board, cli=None, out=None):
     """KiCad DRC of ``board`` (zones refilled in memory, never saved): {"unconnected", "errors", "warnings",
     "types": {type: n}, "json": path}, or None when kicad-cli is missing or fails."""
-    cli = cli or find_cli()
+    cli = cli or guard_cli()
     if not cli:
         return None
     out = Path(out or Path(board).with_suffix(".drc.json"))
@@ -384,10 +405,12 @@ def _cached_counts(design, cli):
     """drc_counts, kept under .harness/drc-cache/ by the hash of the board and its project files: every fixer run
     on an unchanged board counts its `before` copy once, not once per finding."""
     cache = hdir(design) / "drc-cache"
+    from bdgen import eda
+    tool = eda.label(cli) if cli else "none"          # counts from KiCad and Kelvin never share a cache entry
 
     def counts(p):
         p = Path(p)
-        h = hashlib.sha256()
+        h = hashlib.sha256(tool.encode())
         for f in (p, p.with_suffix(".kicad_pro"), p.with_suffix(".kicad_dru")):
             h.update(f.read_bytes() if f.is_file() else b"-")
         key = h.hexdigest()[:24]
@@ -398,7 +421,7 @@ def _cached_counts(design, cli):
         if c:
             cache.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(c["json"], js)
-            c = {**c, "json": str(js)}
+            c = {**c, "json": str(js), "tool": tool}
             cj.write_text(json.dumps(c), encoding="utf-8")
         return c
     return counts
@@ -408,6 +431,8 @@ def guard(cb, ca) -> list:
     """Reasons to refuse a result: any count that rose (or is unknown)."""
     if cb is None or ca is None:
         return ["DRC counts unknown (kicad-cli not found or failed): nothing is applied without them"]
+    if cb.get("tool") != ca.get("tool"):
+        return [f"before and after were counted by different programs ({cb.get('tool')} / {ca.get('tool')})"]
     why = [f"{k} rose from {cb[k]} to {ca[k]}" for k in ("unconnected", "errors", "warnings") if ca[k] > cb[k]]
     why += [f"DRC type {t} rose from {cb['types'].get(t, 0)} to {n}" for t, n in ca["types"].items()
             if n > cb["types"].get(t, 0)]
@@ -591,7 +616,7 @@ def run_fixer(name, design, board, *, opts=None, mode="auto", py=None, violation
         raise FixerError(f"no board: {bpath}")
     opts = dict(opts or {})
     py = py or os.environ.get("KICAD_PY") or os.environ.get("HARNESS_VAR_KICAD_PY") or "python"
-    cli = find_cli(py)
+    cli = guard_cli(py)
     counts = counts or _cached_counts(design, cli)
     sha0 = sha256(bpath)
     if mode == "propose":                       # the same proposal on the same board: do not make it twice
@@ -644,10 +669,18 @@ def run_fixer(name, design, board, *, opts=None, mode="auto", py=None, violation
         return finish("refused", f"the result could not be read: {e}", 1)
     res["changes"] = changes
     res["problems"] = pcb_diff.locked_problems(changes) + pcb_diff.scope_problems(changes, fx.scope)
+    if changes and not res["problems"] and any(c["kind"] in ("track", "via") for c in changes):
+        # the clean-up guard (no KiCad): no net in more pieces, locked copper kept, pairs and length groups kept
+        try:
+            res["problems"] = [p.message for p in cleanup_guard.check_files(before, after, cleanup_guard.Options(
+                routing=cleanup_guard.load_routing(opts.get("layout_spec", ""))))]
+        except (ValueError, OSError) as e:
+            res["problems"] = [f"the clean-up guard could not read the boards: {e}"]
     if not changes:
         return finish("refused", f"the tool changed nothing ({msg})", 1)
     if res["problems"]:
-        return finish("refused", f"{len(res['problems'])} change(s) outside the scope or on locked items", 1)
+        return finish("refused", f"{len(res['problems'])} change(s) outside the scope, on locked items or "
+                      "breaking a clean-up guard (bdgen/cleanup_guard.py)", 1)
     ca = counts(after)
     res["counts_after"] = ca
     why = guard(cb, ca)

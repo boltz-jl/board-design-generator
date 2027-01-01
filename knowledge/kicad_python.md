@@ -17,6 +17,9 @@
 - **The editor's lock file** `~<project>.kicad_pro.lck` next to the project means the board is open. Check
   for it and for a running KiCad before writing a board a person edits, and compare the board's hash with
   the one recorded at the last write. *observed*
+- **More pitfalls met while closing a board's last opens** (`GetEffectiveNetClass()` and `GetRatsnestForNet()`
+  unusable in KiCad 10; a script piped into `tail` looks hung): [routing_completion.md](routing_completion.md),
+  "Tooling traps".
 - **Use `board.FindNet(name)`**, not `GetNetsByName()`, which failed after deletions. *measured*
   Matching names through `GetNetsByName().values()` is not safe either: the net object taken from that
   map gave a new via the wrong net (a regulator's power-good net instead of an address line). Collect the
@@ -175,3 +178,50 @@
   rules (`kicad-cli pcb drc --refill-zones --save-board` beside the `.kicad_pro` and `.kicad_dru`), check that a
   second refill changes nothing, and let the analyses read the stored fills (no refill). A tool that must refill
   copies both project files beside its copy first. *measured, KiCad 10, 2026-12*
+- **A footprint must carry one top-level `layer`.** A board writer that adds its own `(layer "B.Cu")` head and
+  also copies the library module's `(layer "F.Cu")` child gives a footprint with two; KiCad 10 keeps the last, so
+  every bottom part loaded on the top. Nothing failed: DRC, renders and placement checks that read their own model
+  all looked normal, and the error showed only when a script compared `IsFlipped()` with the placement table.
+  After writing a board, reload it in pcbnew and check each part's side against the placer's. *measured, KiCad 10,
+  2026-12*
+- **pcbnew's Python writes a project file of its own.** A script that loads a board with no `.kicad_pro` beside it
+  and saves gets KiCad's defaults in a new `.kicad_pro`, over one written earlier in the same run; DRC then judged
+  0.2/0.45 mm BGA vias against a 0.3/0.5 mm default. Write the project file (and `.kicad_dru`) before loading, write
+  it again after `SaveBoard`, and read back a rule value from it after the process ends. *measured, KiCad 10, 2026-12*
+
+## Kelvin as the check backend (2027-01)
+
+Kelvin re-implements KiCad 10 in Rust and its CLI takes kicad-cli's subcommands and arguments. `BDGEN_EDA=kelvin` runs
+the working checks on it (`tools/drc_gate.py`, the clean-up guard's DRC, ERC); exports and every stage gate stay on
+KiCad (`bdgen/eda.py`, `harness/runner.py` `gate_env`, which also sets `BDGEN_GATE=1`: Kelvin asked for inside a
+gate, by `--eda` or by a `--cli` path, is an error). The guard's DRC cache is kept per program and version, and the
+guard refuses to compare counts from two programs; a change it accepts on Kelvin is checked on KiCad at the next
+stage gate.
+
+- **Parity, one board (measured):** on a dense multilayer board, Kelvin 0.3.4 and KiCad 10.0.6 gave the same DRC
+  findings, with the same measured values in every message, outside the library warnings. Kelvin took about a
+  third of the time and about a third of the peak memory (process peaks measured with a memory cap).
+- **Library tables differ (measured):** Kelvin does not read KiCad's global footprint and symbol library tables, so it
+  adds `lib_footprint_issues` warnings for standard KiCad libraries. The project's own library
+  table is read the same way.
+- **Which item a marker names can differ (observed):** for `too_many_vias` and `diff_pair_uncoupled_length_too_long` the
+  two programs pick different track segments of the same connection; nets, rule and value match. Compare by
+  description, not by item UUID.
+- **A short can be typed as a clearance finding (measured):** on a routed 8-layer board with copper of two nets
+  overlapping, Kelvin 0.3.4 and KiCad 10.0.6 both found 6 errors, but KiCad typed them 2 `shorting_items` and 3
+  `clearance`, Kelvin 1 and 5. Unconnected items, dangling tracks and vias matched exactly on three boards (178-183
+  unconnected), and a full DRC took 4-5 s on Kelvin against about 90 s on KiCad. A working check that gates on
+  "no error of any type grew" is safe on Kelvin; one that compares a single type (shorts only) is not.
+- **Compare like with like (observed):** a working gate that ran its DRC on Kelvin against a baseline counted on
+  KiCad failed on `lib_footprint_issues` (74 -> 199, the library-table difference above). Make the baseline with the
+  same program as the check, and keep the KiCad baseline for the KiCad gate.
+- **`--parity` under Kelvin (reference):** drc_gate detects a missing schematic by KiCad's exact message ("Failed to
+  fetch schematic netlist"). If Kelvin words it differently a missing schematic is not caught on Kelvin; the KiCad
+  gate catches it.
+- **Keep KiCad as the reference (reference):** Kelvin is a beta with one maintainer. Check parity again on each
+  Kelvin release before relying on it, and keep the final check on KiCad.
+- **Every bottom-side footprint bdgen writes fails KiCad's `lib_footprint_mismatch` (observed).** On a private
+  board all 199 bottom-side parts were reported, none of the top-side ones. Pad positions and sizes were checked
+  equal to KiCad's own flip on an 0402 and a VSSOP-8; the pads' angles are written 180 degrees from the
+  footprint's (pad at -270 in a footprint at -90), which is the same copper for rectangular and round pads and is
+  the likely cause. Until the emitter is fixed (TODO.md), count this check on top-side parts only.

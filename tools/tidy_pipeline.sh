@@ -7,11 +7,14 @@
 # The board's .kicad_pro and .kicad_dru must sit beside it (the tools copy them to every step's output). Each step
 # writes WORKDIR/s<n>.kicad_pcb; the input is never changed. The last line names the final board. Clearances default
 # to JLCPCB's rules plus about 0.01 mm; override them with the environment variables below (mm). DRC refills the
-# zones in memory first (stale fills read as clearance errors) and never saves the board. The tidy passes
-# can open a near-T junction (knowledge/routing_practice.md): the "open" column must not rise; if it does, take the
-# board from the step before and finish that net by hand.
+# zones in memory first (stale fills read as clearance errors) and never saves the board. The "open" column must
+# not rise (the guard reverts what it sees; a rise it misses is a guard bug: take the board from the step before).
 #
 #   CL (0.165)  PAD_CL (0.21)  HOLE_CL (0.34)  EDGE (0.33)  MIN_LEG (0.25)  SLACK (3)  REACH (6)  ROUNDS (3)
+#   LAYOUT_SPEC (none): layout requirements, JSON for KiCad's Python (declared pairs, skew tolerances, length groups)
+#
+# Every step ends with the clean-up guard (bdgen/cleanup_guard.py): a net it opened, locked copper it moved, or a
+# pair or length group it pushed past its budget is put back as it was before that step (sN.guard.json says which).
 set -e
 IN=${1:?usage: tidy_pipeline.sh BOARD.kicad_pcb [WORKDIR]}
 D=${2:-$(dirname "$IN")/tidy}
@@ -34,9 +37,11 @@ opens(){
 report(){ printf '%-3s %-14s open/errors %s | %s\n' "$1" "$2" "$(opens "$D/s$1.kicad_pcb")" \
   "$("$PY" -X utf8 "$T/route_metrics.py" "$D/s$1.kicad_pcb" 2>&1 | grep -v -i "swig\|assert" | tail -1)"; }
 n=0; report 0 input
+GUARD=(); [ -n "${LAYOUT_SPEC:-}" ] && GUARD=(--layout-spec "$LAYOUT_SPEC")
 step(){ local tool=$1; shift; local nx=$((n+1))
-  "$PY" -X utf8 "$T/$tool" "$D/s$n.kicad_pcb" "$D/s$nx.kicad_pcb" "$@" 2>&1 | grep -v -i "swig\|debug\|assert" \
-    | grep -E "re-drew|rerouted|fixed|vertices removed|Error|error" || true
+  "$PY" -X utf8 "$T/$tool" "$D/s$n.kicad_pcb" "$D/s$nx.kicad_pcb" "$@" "${GUARD[@]}" 2>&1 \
+    | grep -v -i "swig\|debug\|assert" \
+    | grep -E "re-drew|rerouted|fixed|vertices removed|reverted|problem|Error|error" || true
   [ -f "$D/s$nx.kicad_pcb" ] || { echo "$tool wrote no output"; exit 1; }
   n=$nx; report $n "${tool%.py}"; }
 step tidy_routes.py --cl "$PAD_CL" --hole-cl "$HOLE_CL" --edge "$EDGE"

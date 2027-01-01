@@ -181,7 +181,58 @@ def test_report_carries_the_requirements(tmp_path):
     for x01, code, want in ((FAILED, 2, "failed:1,waived:0"), (WAIVED, 0, "failed:0,waived:1")):
         fill(pkg, X_01=x01)
         r = subprocess.run([sys.executable, "-I", str(TOOLS / "fab_report.py"), str(pkg), "--board", str(board),
-                            "--stock", str(pkg / "stock_price_2026-01-01.json")], capture_output=True, text=True)
+                            "--stock", str(pkg / "stock_price_2026-01-01.json"), "--no-netcheck", "not under test"],
+                           capture_output=True, text=True)
         rep = (pkg / "FAB_REPORT.md").read_text()
         assert r.returncode == code and want in rep and "73 % of its rating" in rep, r.stdout + r.stderr
     assert fq.NAME in (pkg / "MANIFEST.sha256").read_text()
+
+
+def _netcheck_package(tmp_path):
+    pkg = tmp_path / "pkg"; pkg.mkdir()
+    for n in ("b-gerbers.zip", "bom-jlc.csv", "cpl-jlc.csv", "FAB_NOTES.md", "b.ipc"):
+        (pkg / n).write_text(n)
+    board = tmp_path / "b.kicad_pcb"; board.write_text("(kicad_pcb)")
+    stock = {"summary": {"created_utc": "2026-01-01T00:00:00Z", "boards": 5, "attrition": 0.1, "attrition_min": 5,
+                         "lines": 0, "buckets": {}, "results": {"PASS": 0, "WARN": 0, "FAIL": 0},
+                         "jlc_extended_lines": 0, "parts_cost": {}, "no_price_lines": 0}, "lines": []}
+    (pkg / "stock_price_2026-01-01.json").write_text(json.dumps(stock))
+    return pkg, board
+
+
+def _sha(p):
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _report(pkg, board, *extra):
+    r = subprocess.run([sys.executable, "-I", str(TOOLS / "fab_report.py"), str(pkg), "--board", str(board),
+                        "--stock", str(pkg / "stock_price_2026-01-01.json"), *extra], capture_output=True, text=True)
+    return r.returncode, (pkg / "FAB_REPORT.md").read_text()
+
+
+def test_report_needs_a_matching_gerber_netcheck(tmp_path):
+    pkg, board = _netcheck_package(tmp_path)
+    code, rep = _report(pkg, board)                                       # not run: FAIL
+    assert code == 2 and "no Gerber netlist check" in rep           # (the package also has no requirements check)
+    inp = "INPUT release=b-gerbers.zip sha256=%s ipc=b.ipc sha256=%s" % (_sha(pkg / "b-gerbers.zip"), _sha(pkg / "b.ipc"))
+    nc = pkg / "gerber_netcheck.txt"
+    nc.write_text(inp + "\nINFO  NET_TIE GND / AGND (joined only through net-tie parts in this island)\n"
+                  "SUMMARY shorts 0, opens 0, pads without copper 0, undrilled 0, net ties 1\n")
+    code, rep = _report(pkg, board, "--netcheck", str(nc))
+    assert "Gerber netlist check" not in rep.split("## Release")[0] and "NET_TIE GND / AGND" in rep, rep
+    assert "gerber_netcheck.txt" in (pkg / "MANIFEST.sha256").read_text()
+    nc.write_text(inp + "\nWARN  b-F_Cu.gbr: negative image polarity (%IPNEG%) not supported\n"
+                  "SUMMARY shorts 0, opens 0, pads without copper 0, undrilled 0\n")
+    code, rep = _report(pkg, board, "--netcheck", str(nc))
+    assert "Gerber netlist check: b-F_Cu.gbr: negative image polarity" in rep     # a reading problem is not hidden
+    nc.write_text(inp + "\nERROR SHORT A: R1-1 / B: R1-2\nSUMMARY shorts 1, opens 0, pads without copper 0, undrilled 0\n")
+    code, rep = _report(pkg, board, "--netcheck", str(nc))
+    assert code == 2 and "Gerber netlist check: 1 short(s)" in rep
+    nc.write_text(inp + "\nSUMMARY shorts 0, opens 0, pads without copper 0, undrilled 0\n")
+    (pkg / "b-gerbers.zip").write_text("re-exported")                    # the zip changed after the check
+    code, rep = _report(pkg, board, "--netcheck", str(nc))
+    assert code == 2 and "ran on another b-gerbers.zip" in rep
+    code, rep = _report(pkg, board, "--no-netcheck", "vendor runs its own E-test")
+    assert "Gerber netlist check" not in rep.split("## Release")[0]
+    assert "Skipped by the person releasing: vendor runs its own E-test" in rep

@@ -31,6 +31,15 @@ def env_vars(cli_vars=()) -> dict:
     return out
 
 
+def gate_env(base=None) -> dict:
+    """Environment for a gate command: the caller's, with BDGEN_EDA=kicad and BDGEN_GATE=1. A stage is signed off on
+    KiCad's result, even in a session that runs its working checks on Kelvin (bdgen/eda.py)."""
+    env = dict(os.environ if base is None else base)
+    env["BDGEN_EDA"] = "kicad"
+    env["BDGEN_GATE"] = "1"                         # bdgen/eda.py refuses Kelvin while this is set
+    return env
+
+
 def substitute(cmd: str, mapping: dict) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: str(mapping.get(m.group(1), m.group(0))), cmd)
 
@@ -74,7 +83,7 @@ def run_gate(design, gate, *, vars=None, quick=False):
                    "gate": gate.name}
         r = run_tool(substitute(gate.run, mapping), op_id=f"gate:{gate.stage}:{gate.name}",
                      idempotent=gate.idempotent, timeout=gate.timeout, transient_patterns=gate.transient_patterns,
-                     retries=gate.retries, cwd=str(design), ops_log=hdir(design) / "ops.jsonl")
+                     retries=gate.retries, cwd=str(design), ops_log=hdir(design) / "ops.jsonl", env=gate_env())
         rec.update(status="pass" if r.ok else "fail", exit=r.exit, seconds=r.seconds,
                    classification=r.classification, tail=r.tail())
         if vfile.exists():

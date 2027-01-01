@@ -464,6 +464,7 @@ class RouteGrid:
         #: "one fact in two places" drift D-027 was caused by.
         self.via_drill_mm = via_drill_mm
         self.hole_clearance_mm = hole_clearance_mm
+        self.hole_to_hole_mm = hole_to_hole_mm
         self.same_net_hole_mm = same_net_hole_mm
         #: half-width, in cells, of the corridor carved out of a through-hole
         #: part's courtyard.  Resolved after the pitch is known; see
@@ -1663,6 +1664,10 @@ class NetRoute:
     paths: list = field(default_factory=list)       # [[(L, gy, gx), ...]]
     expansions: int = 0
     note: str = ""
+    #: exact escape copper a pair route carries
+    #: (:class:`bdgen.layout.pairescape.EscapeItem`): a via, off the lattice
+    #: if need be, and its dogbone.  On the grid by ``pairescape.commit``.
+    escape: list = field(default_factory=list)
 
 
 def route_net(grid: RouteGrid, net_name: str, pads, *,
@@ -2549,6 +2554,7 @@ def route(ctx, layout, stack, *, grid: RouteGrid = None,
           relax_classes: tuple = DEFAULT_RELAX_CLASSES,
           fanout_upfront_refs: tuple = (),
           coupled_pairs: dict = None,
+          pair_escape: bool = True,
           first: tuple = ()) -> RouteResult:
     """Route every routable net of ``ctx`` into ``layout.routes``.
 
@@ -2596,7 +2602,10 @@ def route(ctx, layout, stack, *, grid: RouteGrid = None,
     one layer, breakouts to the pads -- see :mod:`bdgen.layout.pairs`.  A pair
     that cannot be routed coupled falls back to the single-ended path below and
     ``res.pairs`` says why.  A coupled pair is never chosen as a rip-up victim
-    (knowledge/routing_completion.md: never rip up a pair half).  ``first``
+    (knowledge/routing_completion.md: never rip up a pair half).
+    ``pair_escape`` (on by default; it acts only with ``coupled_pairs``) has
+    a pair whose end is two balls of a fine-pitch ball grid leave it through
+    two escape vias chosen together (:mod:`bdgen.layout.pairescape`).  ``first``
     names nets to attempt before every other, in the order given (critical,
     pair and length-matched nets, from the route stage).  Both default off,
     which leaves the router exactly what it was.
@@ -2989,9 +2998,14 @@ def route(ctx, layout, stack, *, grid: RouteGrid = None,
         res.routed_nets.append(name)
 
         segs = _segments(grid, name, nr, net_width.get(name, trace_mm))
+        nvia = 0
+        for _it in nr.escape:
+            _es, _ev = _it.geometry(grid)
+            segs.extend(_es)
+            res.vias.extend(_ev)
+            nvia += len(_ev)
         res.segments.extend(segs)
         res.net_length[name] = round(sum(s.length for s in segs), 3)
-        nvia = 0
         for gy, gx, la, lb in nr.vias:
             x, y = grid.xy_of(gy, gx)
             # Emitted as a THROUGH via, whatever two layers the path changed
@@ -3155,13 +3169,18 @@ def route(ctx, layout, stack, *, grid: RouteGrid = None,
                 grid, ctx, _pn, _p, _n, width_mm=net_width.get(_p, trace_mm),
                 gap_mm=_gap, pref_layer=layer_of.get(_p, -1), cost=cost,
                 window_mm=window_mm, window_scale=window_scale,
-                max_expansions=budget, obstacle_span=obstacle_span)
+                max_expansions=budget, obstacle_span=obstacle_span,
+                escape=pair_escape)
             if pr is not None:
                 # N goes on the grid -- tracks and vias -- before P is
                 # committed: P's commit places return-path stitch vias, and a
                 # site chosen while N was absent landed on N's copper (three
                 # hole_clearance findings on the example) or beside N's via
-                # (one hole_to_hole), all caught by the stage's gate.
+                # (one hole_to_hole), all caught by the stage's gate.  The
+                # pair's escapes (vias and dogbones at a ball grid) go first,
+                # under each net's own claims.
+                for _it in pr.n_route.escape + pr.p_route.escape:
+                    pairs_mod.commit_escape(grid, _it)
                 grid.commit(_n, pr.n_route.cells,
                             [(gy, gx) + grid.via_type_for(la, lb)
                              for gy, gx, la, lb in pr.n_route.vias],

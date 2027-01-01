@@ -7,14 +7,20 @@ Every document with a doc header, by status, newest first. How to add a header: 
 
 | Date | Document | Owner | Note |
 |---|---|---|---|
+| 2027-01-01 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | boltz-jl |  |
+| 2027-01-01 | [Analysis and check checklist](../knowledge/analysis_checklist.md) | boltz-jl |  |
+| 2027-01-01 | [The design document](../knowledge/design_document.md) | boltz-jl |  |
+| 2027-01-01 | [Part verification: the right part, the right footprint, the right datasheet](../knowledge/part_verification.md) | boltz-jl |  |
+| 2027-01-01 | [Simulation tools that run from the command line](../knowledge/simulation_tools.md) | boltz-jl |  |
+| 2027-01-01 | [System engineering: interfaces between units](../knowledge/system_engineering.md) | boltz-jl |  |
 | 2026-12-30 | [board-design-generator: an agent-operable board design framework](../README.md) | boltz-jl |  |
 | 2026-12-30 | [Using board-design-generator from a design repo, and where to change it](../USING.md) | boltz-jl |  |
 | 2026-12-30 | [Routing practice: what is checked on the board, by which rule, and what stays guidance](../knowledge/routing_rules.md) | boltz-jl |  |
 | 2026-12-29 | [Code of conduct](../CODE_OF_CONDUCT.md) | boltz-jl |  |
 | 2026-12-29 | [Contributing to board-design-generator](../CONTRIBUTING.md) | boltz-jl |  |
 | 2026-12-29 | [Security policy](../SECURITY.md) | boltz-jl |  |
+| 2026-12-23 | [RF layout: shielding cans, via fences and transmission lines](../knowledge/rf_layout.md) | boltz-jl |  |
 | 2026-12-14 | [Power design lessons](../knowledge/power_design.md) | boltz-jl |  |
-| 2026-12-14 | [Simulation tools that run from the command line](../knowledge/simulation_tools.md) | boltz-jl |  |
 | 2026-12-12 | [Vendor package for turnkey design and assembly](../knowledge/vendor_package.md) | boltz-jl |  |
 | 2026-12-01 | [Learnings](../knowledge/README.md) | boltz-jl |  |
 
@@ -22,6 +28,7 @@ Every document with a doc header, by status, newest first. How to add a header: 
 
 | Date | Document | Owner | Note |
 |---|---|---|---|
+| 2026-12-31 | [Closing the last open connections on a dense board](../knowledge/routing_completion.md) | boltz-jl |  |
 | 2026-12-29 | [Specialist agents on one board: roles, joining, limits](../knowledge/agent_teams.md) | boltz-jl |  |
 | 2026-12-28 | [Using board-design-generator as the board-design framework](../FRAMEWORK.md) | boltz-jl |  |
 | 2026-12-28 | [harness runtime](../harness/README.md) | boltz-jl |  |
@@ -37,7 +44,6 @@ Every document with a doc header, by status, newest first. How to add a header: 
 | 2026-12-01 | [PCB build standards: IPC classes and high-reliability design rules](../knowledge/pcb_standards.md) | boltz-jl |  |
 | 2026-12-01 | [Placement](../knowledge/placement.md) | boltz-jl |  |
 | 2026-12-01 | [Power-electronics simulation](../knowledge/power_simulation.md) | boltz-jl |  |
-| 2026-12-01 | [Closing the last open connections on a dense board](../knowledge/routing_completion.md) | boltz-jl |  |
 | 2026-12-01 | [Routing flow: critical by hand, the rest by autorouter, then cleanup](../knowledge/routing_flow.md) | boltz-jl |  |
 | 2026-12-01 | [Routing practice: where signals run, what a finished route looks like, how to tidy it](../knowledge/routing_practice.md) | boltz-jl |  |
 | 2026-12-01 | [Generating schematics from code](../knowledge/schematic_generation.md) | boltz-jl |  |
@@ -45,8 +51,8 @@ Every document with a doc header, by status, newest first. How to add a header: 
 
 ## Not yet indexed
 
-5 Markdown files have no doc header yet (0 are marked generated and left out). Add a header when you next touch one; mark old ones `record` or `superseded`.
+1 Markdown files have no doc header yet (0 are marked generated and left out). Add a header when you next touch one; mark old ones `record` or `superseded`.
 
 | Folder | Files without a header |
 |---|---|
-| `knowledge` | 5 |
+| `knowledge` | 1 |

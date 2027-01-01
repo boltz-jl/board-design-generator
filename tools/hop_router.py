@@ -26,8 +26,15 @@ over the routing layers (--layers; default the outer layers and the inner layers
 layers: KiCad "power" layers, names like GND/PWR/PLANE, or --plane-layers). The start and goal are the two clusters'
 whole copper (pads, tracks, vias) inside the window, so a route may end anywhere on the other cluster's copper, and
 the net's existing vias and through-hole pads are free layer changes. With --vias it may add a via (the net class's
-size, or --via D/H; --small-via D/H is tried when that fails), never inside a --bga courtyard; a new via costs
---via-cost mm of track. Style: 0/45/90 only, no acute corner, a --turn-cost per bend and --right-cost more for
+size, or --via D/H; --small-via D/H is tried when that fails), never inside a --bga courtyard unless --bga-via D/H
+gives a via the board's rules allow there (it is then placed at --bga-clearance; pins next to a BGA need it to
+escape); a new via costs --via-cost mm of track. --buried-via D/H:LAYERA-LAYERB[,...] (inner layers only) lets a
+change between two routing layers inside a declared span use a buried via of that size, whose copper and hole are
+only on the span's layers (inclusive), so a pad on an outer layer does not block it; it costs --buried-via-cost
+(default --via-cost) and is written where it is cheaper than a through via, or where a through via does not fit
+(never inside a --bga courtyard, never as a plane drop). The tool does not change the board's rules: allow
+blind/buried vias in the project (Board Setup > Constraints, `allow_blind_buried_vias`) or KiCad's DRC flags them.
+Existing buried and blind vias are read with their own span. Style: 0/45/90 only, no acute corner, a --turn-cost per bend and --right-cost more for
 an unmitred right angle, an optional preferred
 direction per layer (--dir LAYER:h|v, --dir-cost), collinear grid steps merged into runs.
 
@@ -43,7 +50,15 @@ Afterwards: zones refilled, every net's open count compared with the start, and 
 worse taken up again; zone islands holding a pad or via counted before and after: where a zone has more, the
 route that cut it is found by bisection over this run's routes and taken up again. Writes OUT (the
 input only when OUT is the input, after a copy to IN.bak) with the input's .kicad_pro and .kicad_dru beside it, and
-prints a line per connection (closed, or why not) and the totals. Check the result with KiCad's DRC (zones refilled)
+prints a line per connection (closed, or why not) and the totals. --report FILE writes them as JSON; every
+connection not closed also carries its two ends ("a", "b": x, y, layer, the item, ref.pad for a pad, and whether
+its copper island holds a via or through hole: "escape"), the reason ("boxed in", "walled in", "no path", ...) and
+which end is blocked, so a fan-out tool can act on the walled-in ends (tools/fanout_stuck.py --report).
+
+--ripup routes each connection still open through unlocked tracks of slow nets, takes those up and routes them
+again; with --rip-power also through unlocked tracks and vias of power nets (never plane nets, never locked copper),
+re-laid at their class width and via. A trial is kept only when the board's open count falls, no taken-up net has
+more open connections and no new dangling end is left; the pour-island guard below runs after it. Check the result with KiCad's DRC (zones refilled)
 before keeping it: knowledge/routing_completion.md.
 """
 import argparse
@@ -310,7 +325,7 @@ def outline_blocked(fr, edges, clearance):
 
 
 def astar(frees, viafree, freevia, goals, H, W, starts, via_cost, drop=None, box=None, turn=0.0, pref=None,
-          pref_cost=0.0, free_via_cost=0.1, right=0.0):
+          pref_cost=0.0, free_via_cost=0.1, right=0.0, bvias=None):
     """8-way maze search over layers, no corner cutting and no acute corner.
 
     frees[k], goals[k]: bytes-like (H*W) per layer, 1 = free / goal. viafree: a new via may stand at the cell
@@ -319,8 +334,9 @@ def astar(frees, viafree, freevia, goals, H, W, starts, via_cost, drop=None, box
     drop: bytes-like or None, a new via at a free via cell also ends the route (into a plane). box: (i0, j0, i1,
     j1) around the goals for the heuristic (None: Dijkstra). turn: cost per 45 degrees of bend, right: extra for
     a 90-degree corner (unmitred), all in cells. pref[k]: None, "h"
-    or "v": moves across that direction cost (1 + pref_cost). starts: [(layer, cell)].
-    Returns ([(layer, cell), ...], dropped) or (None, False)."""
+    or "v": moves across that direction cost (1 + pref_cost). starts: [(layer, cell)]. bvias: None or
+    [(bytes-like H*W, set of layer indices, cost in cells)]: a buried via may stand at the cell for a change between
+    two layers of that set (taken over a new through via only when cheaper). Returns ([(layer, cell), ...], dropped) or (None, False)."""
     N = H * W
     K = len(frees)
     END = K * N
@@ -335,6 +351,12 @@ def astar(frees, viafree, freevia, goals, H, W, starts, via_cost, drop=None, box
     else:
         bi0, bj0, bi1, bj1 = -1, -1, H + W, H + W      # every cell inside: h = 0
     K1 = R2 - 1
+    bvias = [bv for bv in (bvias or ()) if len(bv[1]) > 1]
+    bany = None
+    if bvias:
+        bany = bytearray(N)
+        for msk, _, _ in bvias:
+            bany = bytearray(x | y for x, y in zip(bany, msk))
 
     def h(c):
         i, j = divmod(c, W)
@@ -409,15 +431,20 @@ def astar(frees, viafree, freevia, goals, H, W, starts, via_cost, drop=None, box
                 push(pq, (nd + (hi + K1 * hj if hi > hj else hj + K1 * hi), nd, t))
         nv = viafree[c]
         ov = fvk[k][c]
-        if nv or ov:
+        bv = bany is not None and bany[c]
+        if nv or ov or bv:
             for k2 in range(K):
                 if k2 != k and frees[k2][c]:
                     if ov and fvk[k2][c]:
                         vc = free_via_cost
-                    elif nv:
-                        vc = via_cost
                     else:
-                        continue
+                        vc = via_cost if nv else None
+                        if bv:
+                            for msk, ks, bc in bvias:
+                                if msk[c] and k in ks and k2 in ks and (vc is None or bc < vc):
+                                    vc = bc
+                        if vc is None:
+                            continue
                     nd = d + vc
                     t = k2 * N + c
                     if nd < dist[t]:
@@ -785,6 +812,7 @@ class BoardModel:
             if rings:
                 self.keepouts.append(({L for L in self.cu if z.IsOnLayer(L)}, poly_shape(rings), nt, nv))
         self.zones = [z for z in zones if not z.GetIsRuleArea()]
+        self.buried = parse_buried(getattr(a, "buried_via", "") or "", self.cu, self.lid)
         self.idx = Index()
         self.build_records()
 
@@ -887,12 +915,15 @@ class BoardModel:
         T = self.T
         q = v.GetPosition()
         x, y = T(q.x), T(q.y)
-        rr = T(v.GetWidth(self.pcbnew.F_Cu)) / 2
         hr = T(v.GetDrillValue()) / 2
-        layers = frozenset(L for L in self.cu if v.IsOnLayer(L) and v.FlashLayer(L))
+        # a buried or blind via: copper and hole only on its span; a through via: hole on every layer
+        span = frozenset(L for L in self.cu if v.IsOnLayer(L))
+        hole = frozenset(self.cu) if v.GetViaType() == self.pcbnew.VIATYPE_THROUGH or not span else span
+        rr = T(v.GetWidth(min(span, key=self.cu.index) if span else self.pcbnew.F_Cu)) / 2
+        layers = frozenset(L for L in span if v.FlashLayer(L))
         r1 = self.idx.add(Rec("via", net, layers, ("c", x, y, rr), (x - rr, y - rr, x + rr, y + rr), v.IsLocked(),
                               v, uid(v)))
-        r2 = self.idx.add(Rec("hole", net, frozenset(self.cu), ("c", x, y, hr), (x - hr, y - hr, x + hr, y + hr),
+        r2 = self.idx.add(Rec("hole", net, hole, ("c", x, y, hr), (x - hr, y - hr, x + hr, y + hr),
                               v.IsLocked(), v, uid(v)))
         r1.new = r2.new = new
         return [r1, r2]
@@ -989,9 +1020,37 @@ class Router:
         vd, vh = via
         vr, vhr = vd / 2, vh / 2
         edge_block_t = outline_blocked(fr, m.outline_edges, a.edge + width / 2 + margin)
-        edge_block_v = outline_blocked(fr, m.outline_edges, a.edge + vr + margin)
         blocked = [edge_block_t.copy() for _ in layers]
-        via_ok = ~(edge_block_v | inbga) if allow_vias else np.zeros((ny, nx), bool)
+        # new vias: (via radius, hole radius, clearance or None for the nets' own) per kind of site. Outside the
+        # BGA courtyards the net's via; inside them none, or the --bga-via at the BGA clearance where it is given
+        # a site kind: (via radius, hole radius, clearance or None, copper layers it is on or None for all)
+        vkinds = [(vr, vhr, None, None)]
+        if a.bga_via and anybga:
+            vkinds.append((a.bga_via[0] / 2, a.bga_via[1] / 2, bclr, None))
+        lk = {L: k for k, L in enumerate(layers)}
+        bspans = []                     # (index in vkinds, span, routing layer indices in the span)
+        if allow_vias:
+            for sp in m.buried:
+                ks = {lk[L] for L in sp[4] if L in lk}
+                if len(ks) > 1:
+                    bspans.append((len(vkinds), sp, ks))
+                    vkinds.append((sp[0] / 2, sp[1] / 2, None, sp[4]))
+        voks = []
+        for kvr, _, _, _ in vkinds:
+            voks.append(~outline_blocked(fr, m.outline_edges, a.edge + kvr + margin) if allow_vias
+                        else np.zeros((ny, nx), bool))
+
+        def via_block(shape, reach_of, on=None):
+            """clear the via sites near a shape on copper layers `on` (None: all); reach_of(via radius, hole
+            radius, clearance) -> reach. A buried kind is cleared only where its span meets `on`."""
+            if not allow_vias:
+                return
+            for q, (kvr, kvhr, kclr, span) in enumerate(vkinds):
+                if span is not None and on is not None and not (span & on):
+                    continue
+                nm = near_mask(fr, shape, reach_of(kvr, kvhr, kclr) + margin)
+                if nm is not None:
+                    voks[q][nm[0], nm[1]] &= ~nm[2]
         for Ls, sh, nt, nv in m.keepouts:
             r = inside_mask(fr, sh, depth=0.0)
             if r is None:
@@ -1001,10 +1060,8 @@ class Router:
             for k, L in enumerate(layers):
                 if L in Ls and nt and rt is not None:
                     blocked[k][rt[0], rt[1]] |= rt[2]
-            if nv and allow_vias:
-                rv = near_mask(fr, sh, vr + margin)
-                if rv is not None:
-                    via_ok[rv[0], rv[1]] &= ~rv[2]
+            if nv:
+                via_block(sh, lambda kvr, kvhr, kclr: kvr, frozenset(Ls))
         x0, y0 = fr.x0, fr.y0
         x1, y1 = x0 + nx * g, y0 + ny * g
         recs = m.idx.query(x0 - 1, y0 - 1, x1 + 1, y1 + 1)
@@ -1013,7 +1070,6 @@ class Router:
         freevia = [np.zeros((ny, nx), bool) for _ in layers]
         soft_recs = []
         cross = re.compile(a.cross_pours) if a.cross_pours else None
-        lk = {L: k for k, L in enumerate(layers)}
         for r in recs:
             if r.kind == "edge":
                 continue
@@ -1036,28 +1092,27 @@ class Router:
                             goalm[k][si, sj] |= msk
                         if thru:
                             freevia[k][si, sj] |= msk       # copper on this layer: a free layer change
-                if allow_vias and r.kind == "pad":
-                    nm = near_mask(fr, r.shape, vr + margin)      # no new via in or touching an own pad
-                    if nm is not None:
-                        via_ok[nm[0], nm[1]] &= ~nm[2]
+                if r.kind == "pad":
+                    via_block(r.shape, lambda kvr, kvhr, kclr: kvr, r.layers)   # no new via in or touching an own pad
                 continue
             if r.kind == "hole":
+                if soft and r.item is not None and r.item.GetClass() == "PCB_VIA" and self.movable(r):
+                    continue                    # a movable via's hole: its via record stands for it
                 # holes: tracks keep the hole clearance; a new via keeps hole to hole (own net too)
-                if allow_vias:
-                    rv = m.h2h + vhr if r.net == net else max(m.h2h + vhr, m.hole_clr + vr)
-                    nm = near_mask(fr, r.shape, rv + margin)
-                    if nm is not None:
-                        via_ok[nm[0], nm[1]] &= ~nm[2]
+                own = r.net == net
+                via_block(r.shape, lambda kvr, kvhr, kclr: m.h2h + kvhr if own else
+                          max(m.h2h + kvhr, m.hole_clr + kvr), r.layers)
                 if r.net != net:
                     nm = near_mask(fr, r.shape, m.hole_clr + width / 2 + margin)
                     if nm is not None:
-                        for k in range(K):
-                            blocked[k][nm[0], nm[1]] |= nm[2]
+                        for k, L in enumerate(layers):
+                            if L in r.layers:               # a buried via's hole is only on its span
+                                blocked[k][nm[0], nm[1]] |= nm[2]
                 continue
             if r.kind == "zone":
                 if cross is not None and cross.search(r.net):
                     continue
-            if soft and r.kind == "track" and self.movable(r):
+            if soft and r.kind in ("track", "via") and self.movable(r):
                 soft_recs.append(r)
                 continue
             c2 = max(my, m.clr(r.net)) if r.net else my
@@ -1069,10 +1124,13 @@ class Router:
                 if nm is not None:
                     for k in on:
                         blocked[k][nm[0], nm[1]] |= nm[2]
-            if allow_vias and r.kind != "zone":
-                nm = near_mask(fr, r.shape, max(c2 + vr, m.hole_clr + vhr) + margin)
-                if nm is not None:
-                    via_ok[nm[0], nm[1]] &= ~nm[2]
+            if r.kind != "zone":
+                via_block(r.shape, lambda kvr, kvhr, kclr: max((kclr if kclr is not None else c2) + kvr,
+                                                               m.hole_clr + kvhr), r.layers)
+        via_ok = voks[0] & ~inbga
+        if a.bga_via and anybga:
+            via_ok |= voks[1] & inbga
+        bok = [(voks[q] & ~inbga, sp, ks) for q, sp, ks in bspans]      # buried vias: outside BGA courtyards
         # tracks inside a BGA courtyard are written narrow; a clearance halo was drawn for that width there
         drop = None
         if plane_drop and allow_vias:
@@ -1106,13 +1164,15 @@ class Router:
         vf = via_ok.astype(np.uint8).tobytes()
         fv = [f.astype(np.uint8).tobytes() for f in freevia]
         pref = [self.pref.get(L) for L in layers]
+        bvc = (a.buried_via_cost if getattr(a, "buried_via_cost", None) is not None else a.via_cost) / g
+        bv = [(msk.astype(np.uint8).tobytes(), ks, bvc) for msk, _, ks in bok if msk.any()] or None
         path, dropped = astar(fb, vf, fv, gbytes, ny, nx, st, self.vc, drop=drop, box=box, turn=self.turn,
-                              pref=pref, pref_cost=a.dir_cost, right=a.right_cost / g)
+                              pref=pref, pref_cost=a.dir_cost, right=a.right_cost / g, bvias=bv)
         if not path:
             reach_s = astar.settled
             back, _ = astar(fb, vf, fv, [(startm[k] & frees[k]).astype(np.uint8).tobytes() for k in range(K)], ny,
                             nx, [(k, int(c)) for k in range(K) for c in np.flatnonzero(goalm[k] & frees[k])][:20000],
-                            self.vc) if gl_any else (None, False)
+                            self.vc, bvias=bv) if gl_any else (None, False)
             reach_g = astar.settled if gl_any else 0
             if a.debug:
                 fx = [int((goalm[k] & frees[k]).sum()) for k in range(K)]
@@ -1132,7 +1192,16 @@ class Router:
                 if len(cells) >= 1:
                     runs.append((cur, cells))
                 if not (fv[cur][c] and fv[k][c]):
-                    new_vias.append(fr.xy(c))
+                    # the via the search used: through unless a buried one in a span holding both layers is cheaper
+                    # (or the only one that fits)
+                    pick = None
+                    if bv:
+                        i_, j_ = divmod(c, nx)
+                        for msk, sp, ks in bok:
+                            if msk[i_, j_] and cur in ks and k in ks and (not vf[c] or bvc < self.vc):
+                                if pick is None or len(sp[4]) < len(pick[4]):
+                                    pick = sp
+                    new_vias.append(BVia(fr.xy(c), pick) if pick is not None else fr.xy(c))
                 cur, cells = k, [c]
             else:
                 cells.append(c)
@@ -1152,17 +1221,31 @@ class Router:
             out.append((layers[k], [fr.xy(c) for c in pts_], seg))
         hits = []
         if soft:
-            hits = self.hits(soft_recs, out, new_vias, net, width, vr, margin)
+            hits = self.hits(soft_recs, out, new_vias, net, width, via, margin)
         return out, new_vias, hits
 
     def movable(self, r):
-        """an unlocked track of a slow net (not a plane, power, pair, skipped or new-run net)"""
+        """an unlocked track of a slow net (not a plane, power, pair, skipped or new-run net); with --rip-power also
+        an unlocked track or via of a power net (never a plane net's)"""
         if r.locked or r.new or not r.net:
             return False
         k = self.kind_of.get(r.net)
-        return k == "signal"
+        if r.kind == "track" and k == "signal":
+            return True
+        return bool(self.a.rip_power) and k == "power" and r.kind in ("track", "via", "hole")
 
-    def hits(self, soft_recs, runs, vias, net, width, vr, margin):
+    def in_bga(self, p):
+        return any(point_in_rings(rg, *p) for rg in self.m.bga_rings)
+
+    def via_at(self, p, via):
+        """the size of a new via at p: a buried via's own, --bga-via inside a --bga courtyard (when given), else via"""
+        if isinstance(p, BVia):
+            return p.span[0], p.span[1]
+        if self.a.bga_via and self.in_bga(p):
+            return self.a.bga_via
+        return via
+
+    def hits(self, soft_recs, runs, vias, net, width, via, margin):
         m = self.m
         out = []
         for r in soft_recs:
@@ -1179,7 +1262,11 @@ class Router:
                     break
             if not bad:
                 for v in vias:
-                    if shape_vs_seg(r.shape, v, v) < c2 + vr - EPS:
+                    if isinstance(v, BVia) and not (v.span[4] & r.layers):
+                        continue                # a buried via clears copper only on its span
+                    vd, vh = self.via_at(v, via)
+                    # a new via clears copper on every layer, and a movable via's hole too
+                    if shape_vs_seg(r.shape, v, v) < max(c2 + vd / 2, m.hole_clr + vh / 2) - EPS:
                         bad = True
                         break
             if bad:
@@ -1215,10 +1302,7 @@ class Router:
         the edge"""
         m, a = self.m, self.a
         my = m.clr(net)
-        vr, vhr = via[0] / 2, via[1] / 2
-
-        def in_bga(p):
-            return any(point_in_rings(rg, *p) for rg in m.bga_rings)
+        in_bga = self.in_bga
         for L, pts, ws in runs:
             for (p, q), w in zip(zip(pts, pts[1:]), ws):
                 bga = in_bga(p) or in_bga(q) or in_bga(((p[0] + q[0]) / 2, (p[1] + q[1]) / 2))
@@ -1229,6 +1313,8 @@ class Router:
                             return f"edge at ({p[0]:.2f}, {p[1]:.2f})"
                         continue
                     if r.kind == "hole":
+                        if L not in r.layers:
+                            continue            # a buried via's hole is only on its span
                         if r.net != net and shape_vs_seg(r.shape, p, q) < m.hole_clr + w / 2 - EPS:
                             return f"hole at ({p[0]:.2f}, {p[1]:.2f})"
                         continue
@@ -1244,10 +1330,22 @@ class Router:
                 if not point_in_rings(m.outline_rings, *p):
                     return f"outside the outline at ({p[0]:.2f}, {p[1]:.2f})"
         for v in vias:
+            vd, vh = self.via_at(v, via)
+            vr, vhr = vd / 2, vh / 2
+            span = v.span[4] if isinstance(v, BVia) else None
+            vbga = span is None and a.bga_via and in_bga(v)
             ext = (v[0] - 1.5, v[1] - 1.5, v[0] + 1.5, v[1] + 1.5)
             if not point_in_rings(m.outline_rings, *v):
                 return "via outside the outline"
+            if span is not None:
+                if in_bga(v):
+                    return "buried via inside a BGA courtyard"
+                for Ls, sh, nt, nv in m.keepouts:
+                    if nv and Ls & span and shape_vs_seg(sh, v, v) < vr - EPS:
+                        return "buried via in a keep-out"
             for r in m.idx.query(*ext):
+                if span is not None and r.kind != "edge" and not (r.layers & span):
+                    continue                    # a buried via: copper and hole only on its span
                 d = shape_vs_seg(r.shape, v, v)
                 if r.kind == "edge":
                     if d < a.edge + vr - EPS:
@@ -1259,6 +1357,8 @@ class Router:
                         return "via to hole"
                 elif r.net != net and r.kind != "zone":
                     c2 = max(my, m.clr(r.net)) if r.net else my
+                    if vbga and a.bga_clearance:
+                        c2 = a.bga_clearance
                     if d < max(c2 + vr, m.hole_clr + vhr) - EPS:
                         return f"via to {r.kind} of {r.net or 'no net'}"
         return None
@@ -1301,11 +1401,16 @@ class Router:
                 for r in m.add_track_rec(t, net, new=True):
                     r.cluster = cluster
         for v in vias:
+            vd, vh = self.via_at(v, via)
             o = pcbnew.PCB_VIA(b)
             o.SetPosition(pcbnew.VECTOR2I(F(v[0]), F(v[1])))
-            o.SetWidth(F(via[0]))
-            o.SetDrill(F(via[1]))
-            o.SetViaType(pcbnew.VIATYPE_THROUGH)
+            if isinstance(v, BVia):
+                o.SetViaType(pcbnew.VIATYPE_BURIED)
+                o.SetLayerPair(v.span[2], v.span[3])
+            else:
+                o.SetViaType(pcbnew.VIATYPE_THROUGH)
+            o.SetWidth(F(vd))
+            o.SetDrill(F(vh))
             o.SetNet(ni)
             b.Add(o)
             g.AddItem(o)
@@ -1476,9 +1581,103 @@ def opens_by_net(m, cid=None):
     return {n: k - 1 for n, k in out.items()}
 
 
+def end_summaries(m, members, ks):
+    """cluster -> (points (n, 2), [end record per point], escape) for the clusters ks, taken before routing (items
+    taken up later are deleted, and a deleted pcbnew item must not be touched again). An end record names what the
+    end is: a pad (ref.pad) with its copper layers, a track end with its layer, or a via; escape is whether the
+    cluster holds a via or a through-hole pad (an island without one is stuck on its layer)"""
+    T = m.T
+    out = {}
+    for k in ks:
+        pts, recs, escape = [], [], False
+        for it in members[k]:
+            c = it.GetClass()
+            if c == "PAD":
+                q = it.GetPosition()
+                fp = it.GetParentFootprint()
+                thru = it.HasHole() and it.GetDrillSize().x > 0
+                escape |= thru
+                pts.append((T(q.x), T(q.y)))
+                recs.append({"item": "pad", "pad": f"{fp.GetReference() if fp else '?'}.{it.GetNumber()}",
+                             "layer": [m.lname[L] for L in m.cu if it.IsOnLayer(L)] if thru else
+                             [m.lname[L] for L in m.cu if it.IsOnLayer(L) and it.FlashLayer(L)]})
+            elif c == "PCB_VIA":
+                q = it.GetPosition()
+                escape = True
+                pts.append((T(q.x), T(q.y)))
+                recs.append({"item": "via", "layer": [m.lname[L] for L in m.cu if it.IsOnLayer(L)]})
+            elif c in ("PCB_TRACK", "PCB_ARC"):
+                for q in (it.GetStart(), it.GetEnd()):
+                    pts.append((T(q.x), T(q.y)))
+                    recs.append({"item": "track", "layer": [m.lname.get(it.GetLayer(), str(it.GetLayer()))]})
+        out[k] = (np.array(pts, float).reshape(-1, 2), recs, escape)
+    return out
+
+
+def end_record(summ, k, p):
+    """the end of cluster k nearest point p, as a JSON-ready dict (pads preferred within 0.01 mm)"""
+    if k not in summ:
+        return None
+    P, recs, escape = summ[k]
+    rec = {"x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "escape": bool(escape)}
+    if len(P):
+        d = np.hypot(P[:, 0] - p[0], P[:, 1] - p[1])
+        near = np.flatnonzero(d <= d.min() + 0.01)
+        q = next((int(i) for i in near if recs[i]["item"] == "pad"), int(near[0]))
+        rec.update(recs[q])
+    return rec
+
+
+def reason_of(msg):
+    """(reason category, blocked end 'a' / 'b' / None) of a result line; the start of a route is end a"""
+    blocked = None
+    if "boxed in" in msg or "walled in" in msg:
+        blocked = "a" if "start" in msg else ("b" if "goal" in msg else None)
+    for key, cat in (("boxed in", "boxed in"), ("walled in", "walled in"), ("no path", "no path"),
+                     ("exact check", "exact check"), ("window too big", "window too big"),
+                     ("time limit", "time limit"), ("cut a pour", "taken up: cut a pour"),
+                     ("net worse", "taken up: net worse"), ("joined by", "joined"), ("closed", "closed"),
+                     ("left alone", "left alone")):
+        if key in msg:
+            return cat, blocked
+    return msg.split(":")[0], blocked
+
+
 def parse_via(s):
     d, h = s.split("/")
     return (float(d), float(h))
+
+
+class BVia(tuple):
+    """a new buried via at (x, y): .span = (d, h, top layer id, bottom layer id, frozenset of copper layer ids)"""
+
+    def __new__(cls, xy, span):
+        o = tuple.__new__(cls, xy)
+        o.span = span
+        return o
+
+
+def parse_buried(spec, cu, lid):
+    """'D/H:LA-LB[,...]' -> [(d, h, top, bottom, frozenset of copper layers in the span)]; cu: the copper stack
+    (top to bottom), lid: layer name -> id. Layer names may hold '-': every split is tried."""
+    out = []
+    for part in filter(None, (x.strip() for x in spec.split(","))):
+        size, names = part.split(":", 1)
+        d, h = parse_via(size)
+        pair = None
+        for i, ch in enumerate(names):
+            if ch == "-" and names[:i] in lid and names[i + 1:] in lid:
+                pair = (lid[names[:i]], lid[names[i + 1:]])
+                break
+        if pair is None:
+            raise SystemExit(f"--buried-via {part}: want D/H:LAYERA-LAYERB with two copper layer names")
+        ia, ib = sorted(cu.index(L) for L in pair)
+        if ia == ib:
+            raise SystemExit(f"--buried-via {part}: the two layers are the same")
+        if ia == 0 or ib == len(cu) - 1:
+            raise SystemExit(f"--buried-via {part}: a span that reaches an outer layer is a blind via (not supported)")
+        out.append((d, h, cu[ia], cu[ib], frozenset(cu[ia:ib + 1])))
+    return out
 
 
 def build_args(argv=None):
@@ -1507,6 +1706,9 @@ def build_args(argv=None):
     ap.add_argument("--bga", default="", help="REF,REF: BGA courtyards (neck-down inside, no new vias)")
     ap.add_argument("--bga-width", type=float, default=0.0)
     ap.add_argument("--bga-clearance", type=float, default=0.0)
+    ap.add_argument("--bga-via", type=parse_via, default=None, metavar="D/H",
+                    help="allow new vias of this size inside the --bga courtyards, at --bga-clearance (only where "
+                         "the board's rules allow that via there)")
     ap.add_argument("--keepout", action="append", default=[], metavar="LAYER:x0,y0,x1,y1",
                     help="no new track on that layer and no new via in the box (repeatable)")
     ap.add_argument("--cross-pours", default="", help="regex: nets whose pours on routing layers a track may cross")
@@ -1514,6 +1716,11 @@ def build_args(argv=None):
     ap.add_argument("--via", type=parse_via, default=None, metavar="D/H", help="new via size (default: net class)")
     ap.add_argument("--small-via", type=parse_via, default=None, metavar="D/H", help="tried when --via fails")
     ap.add_argument("--via-cost", type=float, default=1.5, help="mm of track a new via is worth")
+    ap.add_argument("--buried-via", default="", metavar="D/H:LAYERA-LAYERB[,...]",
+                    help="allow buried vias of that size between these inner layers (the board's rules must allow "
+                         "blind/buried vias; the tool does not change them)")
+    ap.add_argument("--buried-via-cost", type=float, default=None,
+                    help="mm of track a new buried via is worth (default --via-cost)")
     ap.add_argument("--turn-cost", type=float, default=0.1, help="mm per 45 degrees of bend")
     ap.add_argument("--right-cost", type=float, default=0.3, help="extra mm for a 90-degree (unmitred) corner")
     ap.add_argument("--dir", action="append", default=[], metavar="LAYER:h|v", help="preferred direction")
@@ -1531,6 +1738,10 @@ def build_args(argv=None):
     ap.add_argument("--ripup", action="store_true",
                     help="then route each still-open signal through unlocked slow-net tracks, take those up and "
                          "route them again; kept only where the board's open count falls")
+    ap.add_argument("--rip-power", action="store_true",
+                    help="with --ripup: unlocked tracks and vias of power nets (not plane nets) may be taken up "
+                         "too, and power connections may be ripped for; re-laid at their class width and via, kept "
+                         "only where the open count falls and no taken-up net has more opens")
     ap.add_argument("--rip-tracks", type=int, default=8)
     ap.add_argument("--rip-nets", type=int, default=2)
     ap.add_argument("--strip-own", action="store_true", help="first remove the copper of earlier runs (its group)")
@@ -1564,6 +1775,9 @@ def main(argv=None):
     print(f"routing layers: {', '.join(m.lname[L] for L in m.route)}; planes: "
           f"{', '.join(m.lname[L] for L in m.planes) or 'none'}; clearance {m.clr0:.3f}, hole {m.hole_clr:.3f}, "
           f"hole-hole {m.h2h:.3f}, edge {a.edge:.3f} mm")
+    for d, h, top, bot, _ in m.buried:
+        print(f"buried vias {d:.2f}/{h:.2f} mm between {m.lname[top]} and {m.lname[bot]} (the board's rules must "
+              f"allow blind/buried vias; this tool does not change them)")
     # plane nets
     if a.plane_nets:
         m.plane_nets = {n for n in m.netinfo if re.search(a.plane_nets, n)}
@@ -1644,19 +1858,26 @@ def main(argv=None):
     todo = [e for e in edges if e[1] in rank and a.min <= e[6] <= a.max]
     todo.sort(key=lambda e: (rank[e[1]], -e[6]))
     left = {}
+    left_edges = []
     for e in edges:
         if e[1] not in rank:
             left[e[1]] = left.get(e[1], 0) + 1
+            left_edges.append((e, e[1]))
         elif not (a.min <= e[6] <= a.max):
             left["length outside --min/--max"] = left.get("length outside --min/--max", 0) + 1
+            left_edges.append((e, "length outside --min/--max"))
+    # what each end is (pad, layer, escape), for the report: read now, before any item is taken up and deleted
+    summ = end_summaries(m, members, {k for e in edges for k in (e[2], e[3])}) if a.report else {}
+    ends = {}                                    # line in results -> (ca, cb, pa, pb, plane)
     print(f"open connections: KiCad {before_k}, clusters {sum(before_net.values())}; to route {len(todo)}; "
           f"left alone {dict(sorted(left.items()))}")
     results = []
     rid_at = {}                                  # route number -> its line in results
     failed = []
-    stats = {"closed": 0, "vias": 0, "length": 0.0}
+    stats = {"closed": 0, "vias": 0, "buried": 0, "length": 0.0}
     necked = []
     for n, kind, ca, cb, pa, pb, dd in todo:
+        ends[len(results)] = (ca, cb, pa, pb, kind == "plane")
         if a.time_limit and time.time() - t0 > a.time_limit:
             results.append((n, kind, dd, "not tried: time limit"))
             continue
@@ -1671,8 +1892,8 @@ def main(argv=None):
                 if not isinstance(res2, str):
                     res, how, cb = res2, how2 + ", a hop to the net's nearest copper (no plane tie)", cb2
         if isinstance(res, str):
+            failed.append((n, kind, ca, cb, pa, pb, dd, len(results)))
             results.append((n, kind, dd, "no route: " + res))
-            failed.append((n, kind, ca, cb, pa, pb, dd))
             if a.debug:
                 print(f"  open {n} {dd:.1f} mm: {res}", flush=True)
             continue
@@ -1683,8 +1904,11 @@ def main(argv=None):
         L = sum(math.dist(p, q) for _, pts, _ in runs for p, q in zip(pts, pts[1:]))
         stats["closed"] += 1
         stats["vias"] += len(vias)
+        nb = sum(1 for v in vias if isinstance(v, BVia))
+        stats["buried"] += nb
         stats["length"] += L
-        results.append((n, kind, dd, f"closed: {L:.2f} mm, {len(vias)} new via(s){how}"))
+        results.append((n, kind, dd, f"closed: {L:.2f} mm, {len(vias)} new via(s)"
+                        + (f" ({nb} buried)" if nb else "") + how))
         if a.debug:
             print(f"  closed {n} {dd:.1f} mm: {L:.2f} mm{how}", flush=True)
     ripped = None
@@ -1737,14 +1961,26 @@ def main(argv=None):
         print(f"new copper taken up again: nets worse than before {sorted(set(taken))}; routes that cut a pour "
               f"{sorted(n for n, _ in cut)}")
     kept = sum(1 for *_, msg in results if msg.startswith("closed"))
-    print(f"closed {kept} of {len(todo)} tried; new vias {stats['vias']}; new track "
+    print(f"closed {kept} of {len(todo)} tried; new vias {stats['vias']}"
+          + (f" ({stats['buried']} buried)" if m.buried else "") + "; new track "
           f"{stats['length']:.1f} mm; KiCad unconnected {before_k} -> {after_k}"
           + ("" if not a.dry_run else " (dry run: nothing written)") + f"; {time.time() - t0:.0f} s")
     if a.report:
+        rows = []
+        for i, (n, k, dd, msg) in enumerate(results):
+            row = {"net": n, "kind": k, "length": round(dd, 3), "result": msg}
+            if i in ends and not msg.startswith(("closed", "joined")):
+                ca, cb, pa, pb, plane = ends[i]
+                row["reason"], row["blocked"] = reason_of(msg)
+                row["a"] = end_record(summ, ca, pa)
+                row["b"] = {"plane": True} if plane else end_record(summ, cb, pb)
+            rows.append(row)
+        for (n, k, ca, cb, pa, pb, dd), why_left in left_edges:
+            rows.append({"net": n, "kind": k, "length": round(dd, 3), "result": "left alone: " + why_left,
+                         "reason": "left alone", "blocked": None, "a": end_record(summ, ca, pa),
+                         "b": {"plane": True} if k == "plane" else end_record(summ, cb, pb)})
         with open(a.report, "w", encoding="utf-8") as fh:
-            json.dump({"before": before_k, "after": after_k, "results": [
-                {"net": n, "kind": k, "length": round(dd, 3), "result": msg} for n, k, dd, msg in results]}, fh,
-                indent=1)
+            json.dump({"before": before_k, "after": after_k, "results": rows}, fh, indent=1)
     if not a.dry_run:
         out = a.out
         if os.path.abspath(out) == os.path.abspath(a.board):
@@ -1816,8 +2052,8 @@ def ripup_pass(R, m, a, failed, results):
 
     def note(k):
         why[k] = why.get(k, 0) + 1
-    for n, kind, ca, cb, pa, pb, dd in failed:
-        if kind != "signal":
+    for n, kind, ca, cb, pa, pb, dd, at in failed:
+        if kind != "signal" and not (a.rip_power and kind == "power"):
             continue
         if R.find(ca) == R.find(cb):
             continue
@@ -1842,16 +2078,20 @@ def ripup_pass(R, m, a, failed, results):
         tried += 1
         base = m.unconnected()
         dang0 = dangling(m.b, nets | {n})
+        open0 = opens_by_net(m, m.clusters(nets))
+        # every record of a taken-up item dies with it (a via has a hole record too)
+        dead = [r for r in m.idx.recs if r.uuid in seen and r.alive] if any(r.kind == "via" for r in hits) \
+            else list(hits)
         store = {}
         for it in items:
             store[uid(it)] = it.GetNetCode()
             it.SetNetCode(0)
             it.Move(pcbnew.VECTOR2I(F(AWAY), 0))
-        for r in hits:
+        for r in dead:
             r.alive = False
         made = R.write(n, runs, nv, via, ca)
         ok = True
-        # route the taken-up nets again: their new open connections
+        # route the taken-up nets again, each at its own class width and via: their new open connections
         for n2 in nets:
             cid, members, cnet = m.clusters({n2})
             for r in m.idx.recs:
@@ -1861,9 +2101,10 @@ def ripup_pass(R, m, a, failed, results):
             if len(ks) < 2:
                 continue
             anc = [m.anchors(members[k]) for k in ks]
+            k2 = R.kind_of.get(n2, "signal")
             for c1, c2, p1, p2, d2 in mst_edges(anc):
-                r2, _ = route_edge(R, m, a, n2, "signal", c1 + 10_000_000 * (tried + 1),
-                                   c2 + 10_000_000 * (tried + 1), p1, p2, d2, [])
+                r2, _ = route_edge(R, m, a, n2, k2 if k2 in ("signal", "power") else "signal",
+                                   c1 + 10_000_000 * (tried + 1), c2 + 10_000_000 * (tried + 1), p1, p2, d2, [])
                 if isinstance(r2, str):
                     ok = False
                     break
@@ -1871,10 +2112,13 @@ def ripup_pass(R, m, a, failed, results):
             if not ok:
                 break
         now = m.unconnected()
+        open1 = opens_by_net(m, m.clusters(nets)) if ok else {}
         if not ok:
             reason = "a taken-up net could not be routed again"
         elif now >= base:
             reason = "no gain in the unconnected count"
+        elif any(open1.get(x, 0) > open0.get(x, 0) for x in nets):
+            reason = "a taken-up net has more open connections"
         else:
             d1 = dangling(m.b, nets | {n})
             reason = "a taken-up net left a dangling end" if dang0 is not None and d1 is not None and d1 > dang0 \
@@ -1883,7 +2127,7 @@ def ripup_pass(R, m, a, failed, results):
             closed += 1
             gone += items
             R.union(R.find(ca), R.find(cb))
-            results.append((n, kind, dd, "closed by rip-up"))
+            results[at] = (n, kind, dd, "closed by rip-up")
             note("closed")
             continue
         note(reason)
@@ -1891,7 +2135,7 @@ def ripup_pass(R, m, a, failed, results):
         for it in items:
             it.Move(pcbnew.VECTOR2I(-F(AWAY), 0))
             it.SetNetCode(store[uid(it)])
-        for r in hits:
+        for r in dead:
             r.alive = True
     for it in gone:
         grp = it.GetParentGroup()

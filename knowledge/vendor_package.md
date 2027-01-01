@@ -118,3 +118,22 @@ report beside the package folder, never inside it.
   before, only the generator's date and version lines changed). The release record therefore names the board's
   commit and file hash and a manifest of file hashes, which survive a clone.
 - **How sure:** measured (three runs on two boards, 2026-12).
+
+## 8. Checking the Gerbers themselves (2026-12)
+
+DRC checks the design database; the board house builds from the Gerber and drill files. `tools/gerber_check.py
+netcheck` (adapted from studio-edul/pcb-layout-skill, MIT) rasterises every copper layer at 50 px/mm, joins layers at
+plated drill hits, and compares the copper islands with the IPC-D-356 netlist that `fab_outputs.py` writes. The fab
+report requires its result (`--netcheck`).
+
+- **Net ties look like shorts.** On a dense multilayer board every short the first run reported was a net-tie part
+  (sense lines tied to their rail). The checker now accepts such an island only when the nets are linked by net-tie
+  parts (`--net-tie`, default `NT*`) **and** cutting the copper under those parts' pads (that island's copper at each pad and along the
+  corridor between its pads, on the pads' own layer; through pads on every layer; a joint within half the pad's larger side +
+  0.1 mm of a tie pad's centre counts as the tie) separates them; a second joint between the same nets anywhere
+  else, on the other side under the tie included, or a stray bridge standing in for missing tie copper, stays a short. Name net-tie parts `NT<n>` so the default works. (observed)
+- **KiCad wraps long aperture macro lines** (free-form pad outlines) with CRLF inside the list of numbers on Windows;
+  a parser that evaluates each number must drop the line break. (observed)
+- Cost on that board: under 5 GB peak and a few minutes (the tie check labels every layer a second time). Gaps under about 0.04 mm are not resolved at 50 px/mm, and
+  the check proves connectivity, not clearance. (measured)
+

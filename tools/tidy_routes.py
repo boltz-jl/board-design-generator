@@ -28,7 +28,16 @@ locked tracks: 8 locked segments of a copied production cell on a private protot
 
 Before any pass, every unlocked track is split where another track of its net and layer ends on its middle (a T
 that a router left there). Without the split the T is no junction to the pull pass, which can straighten the host
-track away from it and open the net (measured: 2 nets opened on a private board, 2026-12-12).
+track away from it and open the net (measured: 2 nets opened on a private board, 2026-12-12). A near-T counts too:
+an end that is off the host's centre line but within KiCad's connection reach of it (half the host's width plus
+half its own) is moved onto the centre line (if its track is unlocked) and the host is split there; a near-T was
+not split before, and the pull pass pulled the host away from it (BDG-O-002, regress case
+cleanup-guard-near-t-tidy).
+
+The clean-up guard (bdgen/cleanup_guard.py) runs on the output: a net whose copper falls into more pieces, whose
+locked copper moved, a declared pair whose coupling or skew got worse, or a length group whose spread grew past
+its tolerance is put back as it was in the input (--layout-spec gives the declared pairs and groups; they are also
+left out of the pull and chamfer passes, as pairs and --matched nets). OUT.guard.json says what was reverted.
 
 Checks for every new segment: other nets' tracks, vias and pads at --cl (--hs-cl between a --matched net
 and a --hs net); the net's own copper outside the run too, except within --anchor-r of the run's two
@@ -69,6 +78,10 @@ Options:
     --pair-tol MM         loose-pair distance allowance (0.3)
     --split-signal LAYER  signal layer next to a split plane (KiCad layer name)
     --split-plane LAYER   the split plane layer
+    --layout-spec FILE    layout requirements (YAML; JSON in KiCad's Python, which has no PyYAML): routing.pairs
+                          are pairs, routing.length_groups members are matched nets, and the guard checks both
+    --guard-cl MM         the guard reverts a net whose new copper comes this close to copper it put back (0.2)
+    --no-guard            skip the clean-up guard
 """
 import argparse
 import collections
@@ -77,7 +90,13 @@ import json
 import math
 import re
 
+import os
+import sys
+
 import pcbnew
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bdgen import cleanup_guard  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("inp")
@@ -101,7 +120,9 @@ ap.add_argument("--loose-pairs", default="")
 ap.add_argument("--pair-tol", type=float, default=0.3)
 ap.add_argument("--split-signal", default="")
 ap.add_argument("--split-plane", default="")
+cleanup_guard.add_args(ap)
 A = ap.parse_args()
+ROUTING = cleanup_guard.load_routing(A.layout_spec)
 
 globs = lambda s: [g for g in s.split(",") if g]
 matches = lambda n, gs: any(fnmatch.fnmatchcase(n, g) for g in gs)
@@ -142,6 +163,15 @@ def partner(n):
 
 
 PAIR = {n for n in allnets if partner(n) and not matches(n, LOOSE)}
+if ROUTING is not None:
+    # pairs the requirements declare, whatever their names; length-group members are matched nets
+    _full = {str(k).split("/")[-1]: str(k) for k in b.GetNetsByName().keys()}
+    PAIR |= {n.split("/")[-1] for n in cleanup_guard.pair_nets(IN, ROUTING)}
+    _gm = set()
+    for _g in getattr(ROUTING, "length_groups", ()) or ():
+        _gm |= {n for n, full in _full.items() if full in _g.nets or n in _g.nets
+                or any(fnmatch.fnmatchcase(full, m) or fnmatch.fnmatchcase(n, m) for m in _g.match)}
+    MATCHED = MATCHED + sorted(_gm)
 netclass = {}
 for t in b.GetTracks(): netclass.setdefault(sn(t), str(t.GetNet().GetNetClassName()))
 isddr = lambda n: matches(n, MATCHED) or any(s in netclass.get(n, "") for s in MCLASS)
@@ -286,20 +316,37 @@ want = lambda n: matches(n, NETS)
 
 # ---------- split unlocked tracks at T-junctions in their middle ----------
 for _ in range(5):
-    tends = collections.defaultdict(set)
+    tends = collections.defaultdict(list)            # (net, layer) -> [(end, its track's width, its track)]
     for t in tracks.values():
-        for e in (P(t.GetStart()), P(t.GetEnd())): tends[(sn(t), t.GetLayer())].add((round(e[0], 6), round(e[1], 6)))
+        for e in (P(t.GetStart()), P(t.GetEnd())): tends[(sn(t), t.GetLayer())].append(((round(e[0], 6), round(e[1], 6)), M(t.GetWidth()), t))
     nsplit = 0
     for t in list(tracks.values()):
         if t.IsLocked() or not want(sn(t)): continue
         a, c = P(t.GetStart()), P(t.GetEnd()); L0 = math.dist(a, c)
         if L0 < 0.02: continue
         ux, uy = (c[0] - a[0]) / L0, (c[1] - a[1]) / L0
-        cut = sorted((((e[0] - a[0]) * ux + (e[1] - a[1]) * uy), e) for e in tends[(sn(t), t.GetLayer())]
-                     if 0.01 < (e[0] - a[0]) * ux + (e[1] - a[1]) * uy < L0 - 0.01 and abs((e[0] - a[0]) * uy - (e[1] - a[1]) * ux) < 0.005)
+        hw = M(t.GetWidth()) / 2
+        cut = []
+        for e, ew, o in tends[(sn(t), t.GetLayer())]:
+            if o is t or tkey(o) not in tracks or e not in {(round(v[0], 6), round(v[1], 6)) for v in (P(o.GetStart()), P(o.GetEnd()))}:
+                continue                               # its own end, or an end moved or split earlier in this round
+            s_ = (e[0] - a[0]) * ux + (e[1] - a[1]) * uy; d_ = abs((e[0] - a[0]) * uy - (e[1] - a[1]) * ux)
+            # on the centre line (a T), or off it but within KiCad's connection reach (a near-T)
+            if 0.01 < s_ < L0 - 0.01 and (d_ < 0.005 or d_ <= hw + ew / 2 - 1e-4):
+                cut.append((s_, e, o, d_))
         if not cut: continue
         ni, L, w = t.GetNet(), t.GetLayer(), M(t.GetWidth()); deltrack(t)
-        pts = [a] + [e for _, e in cut] + [c]
+        pts = [a]
+        for s_, e, o, d_ in sorted(cut):
+            q = (round(a[0] + s_ * ux, 6), round(a[1] + s_ * uy, 6))
+            if d_ >= 0.005 and o is not None and tkey(o) in tracks and not o.IsLocked():
+                # the near-T end onto the host's centre line, so the split point is its junction
+                if (round(M(o.GetStart().x), 6), round(M(o.GetStart().y), 6)) == e: o.SetStart(pcbnew.VECTOR2I(F(q[0]), F(q[1])))
+                else: o.SetEnd(pcbnew.VECTOR2I(F(q[0]), F(q[1])))
+                drop(tkey(o)); add(tkey(o), sn(o), o.GetLayer(), o.GetEffectiveShape(o.GetLayer()), "cu")
+                stats["near-T ends moved onto the host"] += 1
+            pts.append(q if d_ >= 0.005 else e)
+        pts.append(c)
         for p0, p1 in zip(pts, pts[1:]): newtrack(ni, L, w, p0, p1)
         nsplit += 1
     stats["tracks split at a T in their middle"] += nsplit
@@ -435,9 +482,12 @@ def chains():
         V = pcbnew.VECTOR2I(F(xy[0]), F(xy[1]))
         if any(p.IsOnLayer(L) and p.HitTest(V) for p in pads[net]): return True
         keys = {tkey(x) for x in ts}
+        w0 = M(ts[0].GetWidth())
         for o in bynl[(net, L)]:
             if tkey(o) in keys: continue
             if segdist(xy, P(o.GetStart()), P(o.GetEnd())) < 1e-3: return True
+            # another track's end joins here by overlap (a locked near-T that could not be moved)
+            if any(math.dist(e, xy) <= (w0 + M(o.GetWidth())) / 2 for e in (P(o.GetStart()), P(o.GetEnd()))): return True
         return False
     isanc = {}
     for k in list(ends): isanc[k] = anchor(*k)
@@ -627,3 +677,4 @@ for ext in (".kicad_pro", ".kicad_dru"):
     src, dst = os.path.splitext(IN)[0] + ext, os.path.splitext(OUT)[0] + ext
     if os.path.exists(src) and os.path.abspath(src) != os.path.abspath(dst):
         shutil.copyfile(src, dst)
+cleanup_guard.run_for_tool(IN, OUT, A)

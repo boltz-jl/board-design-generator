@@ -606,6 +606,13 @@ correct topology and one net instead of three.
 KiCad saying a named connection point goes nowhere, which on a freshly wired
 block usually means the wiring is half-finished.
 
+**The rule engine does not check the pull yet.** `erc.net_drive` takes an
+open-drain output as a driver and stops there: a net driven only by open-drain
+outputs with no pull-up passes, and so does a pull-up to a rail above a pin's
+absolute maximum (BDG-O-006, BDG-O-007). Both were found by review on a real
+board, with the open-drain parts typed as push-pull in the part model. Check
+them by hand at stage 3 (`knowledge/system_engineering.md`, last section).
+
 ## Tests that encode the old broken state should fail when it is fixed
 
 Replacing six placeholder regulators broke five tests, and every one was

@@ -124,6 +124,9 @@ Expect the design to break when real names replace placeholders — that is the
 procedure working. Fifty-one DDR pins were silently unconnected until real
 names exposed it.
 
+Compare each figure a budget uses with the datasheet curve at your frequency and temperature, and with the guaranteed
+column (`knowledge/part_verification.md`, "Headline figures against the curves").
+
 ## 7. Update the record
 
 ```bash
@@ -362,7 +365,11 @@ For each part, in this order:
    pad against the package's exposed metal (and the paste on it), pin 1 and the
    numbering direction, terminal span against pad span. Put the numbers on both
    sides into `check_notes`. A stand-in footprint from another maker is wrong
-   until those numbers say otherwise.
+   until those numbers say otherwise. **For every BGA, compare ball pitch and
+   body size with the vendor's package table first**: the same ball count and
+   matrix (484 balls, 22 x 22) exists at 1.0 mm on a 23 mm body and at 0.8 mm
+   on a 19 mm body, so a footprint chosen by name and ball layout can be the
+   wrong package (`knowledge/part_verification.md` finding 13).
 4. **Check the pins against the netlist**, pin by pin, for the column of the
    exact part (SOT-23 orders differ between vendors and between family members).
    When the datasheet contradicts itself (table against figure), resolve with
@@ -372,7 +379,10 @@ For each part, in this order:
 
 Then run `tools/pad_coverage.py` on the netlist: every footprint pad must have a
 symbol pin, unless an allow line cites the datasheet table that makes it NC. A
-ground ball missing from a pin table shows up here and nowhere else.
+ground ball missing from a pin table shows up here and nowhere else. Feed it the
+netlist that `kicad-cli sch export netlist` writes from the schematic, not
+bdgen's own netlist: bdgen's leaves unconnected symbol pins out, so every
+unconnected pin reads as "pad without a pin" (false findings).
 
 Keep PDFs out of git; the register's URL, revision and SHA-256 make them
 re-fetchable and provable.

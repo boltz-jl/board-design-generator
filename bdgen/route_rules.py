@@ -120,6 +120,7 @@ class Zone:
     layers: tuple
     poly: list
     keepout: bool = False
+    fills: list = field(default_factory=list)       # [(layer, [(x, y), ...])]: the filled_polygon islands as saved
 
 
 @dataclass
@@ -202,9 +203,14 @@ def _netclasses(pcb_path):
     return out, pats
 
 
-def load(pcb_path) -> Board:
-    """Read the copper of a .kicad_pcb: tracks, arcs, vias, pads (absolute), zones, copper layers, net classes."""
-    root = pcb_diff.parse(open(pcb_path, encoding="utf-8").read())
+def load(pcb_path, text=None) -> Board:
+    """Read the copper of a .kicad_pcb: tracks, arcs, vias, pads (absolute), zones (with their saved fills), copper
+    layers, net classes. ``text``: the file's content when it is already in memory (the path then only names the
+    .kicad_pro beside it)."""
+    if text is None:
+        with open(pcb_path, encoding="utf-8") as fh:
+            text = fh.read()
+    root = pcb_diff.parse(text)
     b = Board(path=pcb_path)
     lay = pcb_diff._child(root, "layers")
     for L in (lay[1:] if lay else []):
@@ -267,8 +273,14 @@ def load(pcb_path) -> Board:
             pg = pcb_diff._child(x, "polygon")
             pts = pcb_diff._child(pg, "pts") if pg is not None else None
             poly = [(float(q[1]), float(q[2])) for q in (pts[1:] if pts else []) if pcb_diff._head(q) == "xy"]
+            fills = []
+            for fp in pcb_diff._children(x, "filled_polygon"):
+                fl, fpts = pcb_diff._child(fp, "layer"), pcb_diff._child(fp, "pts")
+                ring = [(float(q[1]), float(q[2])) for q in (fpts[1:] if fpts else []) if pcb_diff._head(q) == "xy"]
+                if fl is not None and len(ring) >= 3:
+                    fills.append((str(fl[1]), ring))
             if poly:
-                b.zones.append(Zone(net, layers, poly, pcb_diff._child(x, "keepout") is not None))
+                b.zones.append(Zone(net, layers, poly, pcb_diff._child(x, "keepout") is not None, fills))
     assign, pats = _netclasses(pcb_path)
     for n in b.nets():
         if n in assign:
@@ -856,39 +868,15 @@ def check_board(pcb_path, opts: Options = None) -> Report:
 
 def waiver_matches(w, v) -> bool:
     """A practice waiver (``bdgen.verify.Waiver`` with ``type`` = rule id) covers a violation when the rule matches
-    and, if it names refs or net globs, the violation involves one of them."""
-    if w.type != v.rule:
-        return False
-    if w.refs and not set(w.refs) & set(v.refs):
-        return False
-    nets = getattr(w, "nets", ()) or ()
-    if nets and not any(fnmatch.fnmatchcase(n, g) for n in v.nets for g in nets):
-        return False
-    return True
+    and, if it names refs or net globs, the violation involves one of them (:func:`bdgen.rules.waiver_matches`)."""
+    from bdgen.rules import waiver_matches as _wm
+    return _wm(w, v)
 
 
 def apply_waivers(rep: Report, waivers) -> dict:
-    """Take the waived findings out of ``rep`` and say what happened, as the DRC waivers do: a waiver is a bound and
-    a reason. A waiver with no reason is refused; one whose count is exceeded waives nothing (every finding it would
-    cover stays reported, so the growth is seen). Returns ``{"waived": {rule: n}, "over_budget": {rule: [n, max]},
-    "refused": [why]}``."""
-    out = {"waived": {}, "over_budget": {}, "refused": []}
-    ws = [w for w in waivers or () if str(getattr(w, "type", "")).startswith("route.")]
-    keep = list(rep.violations)
-    for w in ws:
-        if not str(w.reason or "").strip():
-            out["refused"].append("waiver for %s has no reason" % w.type)
-            continue
-        hit = [v for v in keep if waiver_matches(w, v)]
-        if len(hit) > w.max_count:
-            out["over_budget"][w.type] = [len(hit), w.max_count]
-            continue
-        if hit:
-            out["waived"][w.type] = out["waived"].get(w.type, 0) + len(hit)
-            ids = {id(v) for v in hit}
-            keep = [v for v in keep if id(v) not in ids]
-    rep.violations = keep
-    return out
+    """The ``route.*`` waivers applied to ``rep``: :func:`bdgen.rules.apply_waivers` with ``prefix="route."``."""
+    from bdgen.rules import apply_waivers as _aw
+    return _aw(rep, waivers, prefix="route.")
 
 
 def load_waivers(path):

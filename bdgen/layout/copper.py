@@ -10,8 +10,12 @@ drilled holes as real shapes, checked pairwise with the three rules the router
 enforces (copper clearance, hole to copper, hole to hole between different
 nets).
 
-What it is not: KiCad's DRC.  Pads are rectangles (a round or rounded pad is
-checked as its bounding rectangle, which errs safe), zones are not modelled
+What it is not: KiCad's DRC.  Pads are rectangles (a rounded pad is checked
+as its bounding rectangle, which errs safe), except a round pad, which is a
+circle: a BGA escape via at the diagonal gap site between four 0.40 mm balls
+clears each ball by tens of micrometres as a circle and fails it as a square
+(the bounding square's corner is 83 um nearer), so a square model took up
+every legal pair escape on a 0.8 mm field.  Zones are not modelled
 (poured planes are on plane layers the router does not use), and the board
 edge is the usable rectangle the router works inside.  Use it as the stage's
 own gate and as a fast pre-check; the release check is still KiCad's DRC under
@@ -160,9 +164,12 @@ def _copper_gap(a: Item, b: Item) -> float:
         if b.kind == "via":
             return pt_seg_dist(b.a[0], b.a[1], a.a[0], a.a[1],
                                a.b[0], a.b[1]) - a.r - b.r
+        if b.poly is None:               # a round pad
+            return pt_seg_dist(b.a[0], b.a[1], a.a[0], a.a[1],
+                               a.b[0], a.b[1]) - a.r - b.r
         return seg_poly_dist(a.a, a.b, b.poly) - a.r
     # a is a via
-    if b.kind == "via":
+    if b.kind == "via" or b.poly is None:
         return math.hypot(a.a[0] - b.a[0], a.a[1] - b.a[1]) - a.r - b.r
     return seg_poly_dist(a.a, a.a, b.poly) - a.r
 
@@ -178,6 +185,8 @@ def _hole_gap(h: Item, o: Item) -> float:
         return math.hypot(x - o.a[0], y - o.a[1]) - hr - o.r
     if h.kind == "pad" and o.kind == "pad":
         return float("inf")
+    if o.poly is None:                   # a round pad
+        return math.hypot(x - o.a[0], y - o.a[1]) - hr - o.r
     return seg_poly_dist((x, y), (x, y), o.poly) - hr
 
 
@@ -223,6 +232,18 @@ def pad_items(ctx, layout, grid):
             px, py = geo.transform(pad.x, pad.y, p.x, p.y, p.rotation,
                                    p.flipped)
             w, h = max(pad.w, pad.drill), max(pad.h, pad.drill)
+            layers = frozenset(grid.layer_name[L]
+                               for L in grid._layers_for(pad, p.side))
+            extra = max(0.0, getattr(pad, "keepout", 0.0))
+            if (getattr(pad, "shape", "") or "").lower() == "circle" and \
+                    abs(w - h) < 1e-9:
+                r = 0.5 * w
+                yield Item("pad", net_of.get((ref, pad.number), ""), layers,
+                           (px - r, py - r, px + r, py + r), a=(px, py), r=r,
+                           drill=pad.drill if pad.drill > 0 else 0.0,
+                           poly=None, extra=extra,
+                           ref="%s.%s" % (ref, pad.number))
+                continue
             rot = (pad.rotation + p.rotation) % 360.0
             q = int(round(rot / 90.0))
             if abs(rot - 90.0 * q) < 1e-6:

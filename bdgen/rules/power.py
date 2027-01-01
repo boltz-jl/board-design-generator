@@ -41,7 +41,8 @@ class RailHasSource(Rule):
 
 class RailTreeConsistent(Rule):
     id = "power.rail_tree"
-    description = "Rail parents must exist and must be higher voltage"
+    description = ("Rail parents must exist; an LDO parent must be higher in "
+                   "magnitude (same-sign negative rails compare magnitudes)")
 
     def check(self, design, ctx):
         for rail in design.rails.values():
@@ -52,17 +53,28 @@ class RailTreeConsistent(Rule):
                 yield self.err("rail %s has unknown parent %s"
                                % (rail.name, rail.parent), nets=(rail.name,))
                 continue
-            if rail.kind in ("ldo", "linear") and parent.voltage <= rail.voltage:
+            if rail.kind not in ("ldo", "linear"):
+                continue
+            # A negative LDO (-8 V -> -5 V) drops towards zero: compare
+            # magnitudes when both rails are negative, signed values otherwise.
+            # A linear regulator never changes the sign of its input: a
+            # negative rail from a positive (or 0 V) parent is an error.
+            if rail.voltage < 0 <= parent.voltage:
+                headroom = 0.0
+            elif rail.voltage < 0 and parent.voltage < 0:
+                headroom = abs(parent.voltage) - abs(rail.voltage)
+            else:
+                headroom = parent.voltage - rail.voltage
+            if headroom <= 0:
                 yield self.err(
                     "LDO rail %s (%.3g V) cannot be derived from %s (%.3g V)"
                     % (rail.name, rail.voltage, parent.name, parent.voltage),
                     nets=(rail.name, parent.name),
                     fix={"action": "raise_parent_voltage", "rail": rail.name})
-            elif (rail.kind in ("ldo", "linear")
-                  and parent.voltage - rail.voltage < 0.3):
+            elif headroom < 0.3:
                 yield self.warn(
                     "LDO %s has only %.3g V headroom from %s; check dropout"
-                    % (rail.name, parent.voltage - rail.voltage, parent.name),
+                    % (rail.name, headroom, parent.name),
                     nets=(rail.name,))
 
         # cycle detection

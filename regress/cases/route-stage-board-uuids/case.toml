@@ -1,0 +1,5 @@
+id = "route-stage-board-uuids"
+origin = "OPEN.md BDG-O-014 (2026-12-30): tidy-routes was refused on the bundled example fresh from the route stage, 14311 changes of which 6383 out of scope, because the emitter wrote tracks and vias without a uuid and KiCad gave them random ones on its first save."
+description = "Emitted segments and vias carry a stable uuid, and the item diff matches a uuid-less item to the same content saved with a uuid, so a board's first KiCad save is no change to the fixers' scope check."
+run = "python -I check.py"
+expect_exit = 0

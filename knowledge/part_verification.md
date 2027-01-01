@@ -1,3 +1,4 @@
+<!-- doc: title="Part verification: the right part, the right footprint, the right datasheet" status=current date=2027-01-01 owner=boltz-jl -->
 # Part verification: the right part, the right footprint, the right datasheet
 
 A board can pass ERC, DRC and every routing check while a footprint is wrong for the part that will be
@@ -79,6 +80,36 @@ Only the first two count. Standard EIA chip passives (0402, 0603 ...) are the on
    to the pad (measured: found by DRC on a private design). After generating any QFN/DFN footprint, check
    three numbers against the package outline: the land's inner end against the terminal's inner end, the
    land-to-thermal-pad gap (at least 0.2 mm), and the outer land end just past the body.
+13. **A BGA footprint chosen by ball count and matrix can be the wrong pitch and body.** A 484-ball, 22 x 22
+   package exists both at 1.0 mm pitch on a 23 mm body and at 0.8 mm pitch on a 19 mm body. An FPGA's
+   footprint was picked by name and ball layout ("BGA-484 22x22") and was the 1.0 mm / 23 mm one; the ordered package was 0.8 mm / 19 mm. Nothing compared pitch or body with the vendor's package
+   table, and the error would have reached placement, escape planning and the via grid. Before accepting any
+   BGA footprint, read pitch, body size and ball matrix from the vendor's package table for the exact package
+   code and compare all three. *observed, a private design's part intake, 2026-12*
+14. **Feed `pad_coverage.py` the kicad-cli netlist, not bdgen's.** bdgen's own netlist writer
+   (`write_netlist`) lists only connected pins, so every unconnected symbol pin shows up as "pad without a
+   pin". A gate that ran it on bdgen's netlist gave false findings; on the netlist exported by
+   `kicad-cli sch export netlist` (unconnected pins included as `unconnected-(...)` nets) it gave none.
+   *measured, a private design, 2026-12*
+15. **A soldered standoff needs copper, not a drawing of a ring.** A carrier's card standoffs were to be soldered in.
+   The board had plain 4.2 mm cut-outs; the 7 mm ring existed only on a drawing layer. DRC, netlist parity, the
+   copper plots, the mechanical clash check and the 3D pictures all passed, and a reviewer who read the drawing
+   confirmed the ring. Make soldered hardware a part of the schematic, with a plated hole or a surface land, an open
+   mask and a ring of the maker's size, and run `tools/mount_check.py BOARD --solder "MP*" --expect N` in the
+   layout gate: a cut-out is no part, so only the expected number shows that one is missing. Adding the rings
+   later moved 20 track corners of six nets. *measured, a private design, 2026-12*
+
+## Headline figures against the curves and the guaranteed columns
+
+- **Read gain, output power and loss from the curve at your own frequency and temperature.** An amplifier's front-page
+  gain was its value at the best frequency; in the band used the curve gave about 2 dB less. With every stage taken from
+  its curves, the chain was about 5 dB short of drive and needed a second amplifier. *observed, a private design, 2026-12*
+- **Carry two numbers for each limit: typical and guaranteed.** A short RF cable was 0.5 dB typical in the band used and
+  1.14 dB at most over the maker's wider band. State which one the budget uses, and show what the worst case does to the
+  margin. *observed, same*
+- **The same pin-out does not mean the same speed.** A one-bit level translator from a slower logic family sat on a data
+  line, beside an eight-bit part of a faster family that carried the clock. Compare the guaranteed data rate and the
+  delay spread of each translator at your two supply voltages. *observed, same*
 
 ## Where datasheets come from (and what is not one)
 
@@ -89,6 +120,9 @@ Only the first two count. Standard EIA chip passives (0402, 0603 ...) are the on
   ball map, but not the part's own electrical or temperature limits. Record it as such.
 - IBIS models: a model for the same configuration in a different package is usable for the driver; the pin
   numbers are not.
+- Which vendor hosts serve PDFs to a script and which refuse (403, bot checkpoints, HTML error pages with
+  HTTP 200) changes over time; the current list is in the `datasheet-source` skill. Ask a person early for the
+  refusing hosts: they download in seconds what a script cannot. *observed, 2026-11 and 2026-12*
 - Keep the PDFs out of git (they are large and some are not redistributable); the register carries title,
   revision, URL and SHA-256 so anyone can fetch the same file and prove it is the same.
 

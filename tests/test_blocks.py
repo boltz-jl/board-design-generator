@@ -469,3 +469,24 @@ def test_copy_of_a_copy_is_refused():
                       "c": Block("c", Box(20, 0, 30, 10), main="U3", copy_of="b")})
     with pytest.raises(ValueError, match="itself a copy"):
         place_blocks(d, plan, Board(40, 20))
+
+
+def test_a_decouples_owner_off_the_parts_nets_is_reported():
+    from bdgen.layout.blocks import owner_mismatches
+    d = _sensors(2)
+    caps = sorted(r for r in d.instances if r.startswith("C"))
+    d.instances[caps[0]].attributes["decouples"] = "U1"          # on V3 with U1: fine
+    d.instances[caps[1]].attributes["decouples"] = "U9"          # not in the design
+    rs = sorted(r for r in d.instances if r.startswith("R"))
+    alert = next(r for r in rs if any(n.startswith("ALERT2") for n in d.nets_on(r)))
+    d.instances[alert].attributes["decouples"] = "U1"            # ALERT2 pull-up serves U2, shares V3 with U1
+    bad = owner_mismatches(d)
+    assert caps[1] in bad and "not in the design" in bad[caps[1]][1]
+    assert caps[0] not in bad
+    assert alert not in bad                                       # V3 is shared: not a mismatch by nets
+    d.instances[caps[0]].attributes["decouples"] = "R%s" % "999"
+    assert caps[0] in owner_mismatches(d)
+    plan = BlockPlan({"s1": Block("s1", Box(5, 5, 15, 15), main="U1"),
+                      "s2": Block("s2", Box(25, 5, 35, 15), main="U2")})
+    _layout, rep = place_blocks(d, plan, Board(40, 20))
+    assert rep.summary()["owner_mismatch"] == len(rep.owner_mismatch) >= 2

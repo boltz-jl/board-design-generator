@@ -1,0 +1,5 @@
+id = "cleanup-guard-near-t-tidy"
+origin = "OPEN.md BDG-O-002 and knowledge/routing_practice.md (near-T openings: 2 nets opened on a private board, 2026-12-12; 4 edit groups reverted on a dense 14-layer board, 2026-12-14). Reproduced on a synthetic board, KiCad 10, 2026-12-30: tidy_routes took the unconnected count from 0 to 1."
+description = "A branch ends 0.08 mm off the middle of a host track (connected for KiCad, within half the two widths). tidy_routes did not split the host there, snapped the end onto the old centre line and pulled the host away: the branch's pad was left open. The guard must see the opened net and put it back; tidy_routes itself now splits a near-T host (tests/test_cleanup_guard.py runs it in KiCad)."
+run = "python -I check.py"
+expect_exit = 0

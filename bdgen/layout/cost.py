@@ -940,8 +940,8 @@ def between_cost(st: PlacementState, grad: bool = False):
         else:
             t = ((cx[i] - ax) * vx + (cy[i] - ay) * vy) / L2
         # the admissible band around the declared bias
-        lo, hi = min(bias, 0.5), max(bias, 0.5)
-        t = float(np.clip(t, lo, hi)) if hi > lo else float(bias)
+        lo, hi = between_band(bias)
+        t = float(np.clip(t, lo, hi)) if hi > lo else lo
         px, py = ax + t * vx, ay + t * vy
         dx, dy = px - cx[i], py - cy[i]
         d = math.hypot(dx, dy)
@@ -968,20 +968,38 @@ def between_distances(st: PlacementState) -> list:
         L2 = vx * vx + vy * vy
         t = 0.0 if L2 < 1e-12 else (
             ((cx[i] - ax) * vx + (cy[i] - ay) * vy) / L2)
-        lo, hi = min(bias, 0.5), max(bias, 0.5)
-        t = float(np.clip(t, lo, hi)) if hi > lo else float(bias)
+        lo, hi = between_band(bias)
+        t = float(np.clip(t, lo, hi)) if hi > lo else lo
         px, py = ax + t * vx, ay + t * vy
         out.append((st.refs[i], st.refs[ia], st.refs[ib],
                     math.hypot(px - cx[i], py - cy[i])))
     return out
 
 
+def between_band(bias) -> tuple:
+    """``(lo, hi)``: where along the segment a "between" part may sit.
+
+    ``bias`` is either a float -- the band runs from it to the midpoint, the
+    original meaning -- or a declared ``(lo, hi)`` fraction band
+    (:attr:`bdgen.layout.constraints.Between.fraction`). One home for the
+    rule, because the cost, the legaliser, the repair and the rule all clamp
+    with it and must agree.
+    """
+    if isinstance(bias, (tuple, list)):
+        lo, hi = float(bias[0]), float(bias[1])
+        return (min(lo, hi), max(lo, hi))
+    b = float(bias)
+    return (min(b, 0.5), max(b, 0.5))
+
+
 def build_between(st: PlacementState, items) -> None:
-    """Resolve ``[(ref, a, b, bias)]`` name tuples to indices."""
+    """Resolve ``[(ref, a, b, bias_or_band)]`` name tuples to indices."""
     st.between = []
     for ref, a, b, bias in items:
         if ref in st.idx and a in st.idx and b in st.idx:
-            st.between.append((st.idx[ref], st.idx[a], st.idx[b], float(bias)))
+            band = tuple(float(v) for v in bias) if isinstance(
+                bias, (tuple, list)) else float(bias)
+            st.between.append((st.idx[ref], st.idx[a], st.idx[b], band))
 
 
 def cluster_spread(st: PlacementState) -> dict:
@@ -1929,6 +1947,25 @@ class Weights:
     #: 10 783). A one-sided unit-magnitude pull on a single small component
     #: costs almost nothing to satisfy, so there was no reason to be timid.
     between: float = 30.0
+    #: Placement contracts (:mod:`bdgen.layout.contracts`): summed excess over
+    #: each declared bound, in mm (mm2 for envelopes and height limits).
+    #: Between ``between`` and ``outside``: a contract is a specification like a
+    #: matched set, and it must not out-pull the board edge or a mounting hole.
+    #: Not swept; zero cost when nothing is declared.
+    contracts: float = 20.0
+    #: Routability (:mod:`bdgen.layout.routefield`): the price-weighted demand
+    #: of the routability estimate's overflow, read from ``ctx.route_field``.
+    #: Zero (off) unless a caller or the spec's ``routability:
+    #: placement_weight`` turns it on; :func:`bdgen.layout.pipeline.run`
+    #: attaches the field. Measured on the bundled example in
+    #: knowledge/placement.md.
+    route: float = 0.0
+
+
+def contract_cost(st: PlacementState, grad: bool = False):
+    """The placement-contract term; see :func:`bdgen.layout.contracts.cost`."""
+    from bdgen.layout import contracts as _contracts
+    return _contracts.cost(st, grad=grad)
 
 
 def evaluate(st: PlacementState, board=None, grid: DensityGrid = None,
@@ -1974,11 +2011,15 @@ def evaluate(st: PlacementState, board=None, grid: DensityGrid = None,
         m["assoc_max_mm"] = ds[-1]
     if include_crossings:
         m["net_crossings"] = net_crossings(st)
+    from bdgen.layout import contracts as _contracts
+    if _contracts.items(getattr(st.ctx, "constraints", None)):
+        m["contracts"] = float(contract_cost(st))
     m["cost"] = (w.wa * m["wa_mm"] + w.ns * m["net_separation"]
                  + w.density * m["density"] + w.overlap * m["overlap_mm2"]
                  + w.outside * m["outside_mm2"] + w.assoc * m["assoc_mm"]
                  + w.cohesion * m["cohesion_mm"]
                  + w.matched * m["matched_spread"]
                  + w.between * m["between_mm"]
-                 + w.region * m.get("region_overhang_mm", 0.0))
+                 + w.region * m.get("region_overhang_mm", 0.0)
+                 + w.contracts * m.get("contracts", 0.0))
     return m

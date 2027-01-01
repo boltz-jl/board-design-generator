@@ -65,7 +65,8 @@ WARNING_ONLY = frozenset((
     "layout.bottom_side_thru_hole", "layout.fiducial_coverage",
     "layout.courtyard_plausibility", "layout.orientation_consistency",
     "layout.footprint_package", "layout.calibration_stale",
-    "layout.support_ownership",
+    "layout.support_ownership", "layout.routability",
+    "layout.escape_budget",
 ))
 
 #: Rules whose *errors* do not depend on any part's position: they read the
@@ -350,7 +351,7 @@ class IncrementalJudge:
         if kind == "between":
             from bdgen.layout import cost as K
             st = self._st
-            K.build_between(st, [(bt.ref, bt.a, bt.b, bt.bias)
+            K.build_between(st, [(bt.ref, bt.a, bt.b, bt.band())
                                  for bt in payload])
             n = 0
             for ref, a, b, d in K.between_distances(st):

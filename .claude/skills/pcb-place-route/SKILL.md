@@ -27,6 +27,16 @@ another net free (two-pad parts on the via grid, a pad on a site of their own ne
 decoupling that leaves the balls an escape: enlarge it. Not yet in it (TODO.md): overflow targets for
 test points on rails.
 
+Before the first run, check three inputs (knowledge/placement.md, "Block placement of a whole board"):
+
+- **Owners.** Group `rep.pin_distance` by owner. A regulator owning the decoupling of the loads on its rail means
+  the design left `owner=` off its capacitors (`BoardBuilder.capacitor` then records the rail's source): pass the
+  load as owner in the design, not in the floorplan.
+- **Fixed parts in blocks.** Name every `fixed` part in a block's `main` or `refs` as well, or its support parts
+  are unassigned; give connectors a small support block behind them.
+- **Heights.** Declare the height of every part whose family the table does not pin down (tantalum, polymer,
+  inductors, connectors), and keep the other side clear over through-hole fixed parts.
+
 ## Routing: three steps (FRAMEWORK.md step 5)
 
 1. `bdgen.layout.critical.classify(design, plane_nets, extra, exclude)` -> the nets to route by hand,
@@ -68,9 +78,14 @@ stage and reports it in `pipeline.summary(layout)`:
    memory, clock and sense nets, then the router's criticality order. Pairs go through
    `bdgen.layout.pairs`: one trunk search on one layer where both tracks fit, the halves laid as
    whole-cell offsets (constant gap), breakouts to the pads (each half changes layer in its own breakout,
-   so vias come in pairs), up to two extra pads a half (terminations) as branches. A pair that cannot be
-   coupled falls back to the single-ended path and `report["pairs"][name]["reason"]` says why. Coupled
-   pairs are never rip-up victims.
+   so vias come in pairs), up to two extra pads a half (terminations) as branches. Where both pads of an
+   end are balls of one fine-pitch ball grid, `bdgen.layout.pairescape` first picks both escape vias
+   together (parallel dogbones first, exact checks against pads and the partner) and the trunk launches
+   between them, inner layers first; `report["pairs"][name]["escape"]` gives each end's kind (`parallel`,
+   `mirrored`, `separate`, `in_pad`, `mixed`, `none` when no legal pair of sites was left, `""` when
+   the end is not on a ball grid). `route(pair_escape=False)` turns it off for an A/B. A pair that cannot
+   be coupled falls back to the single-ended path and `report["pairs"][name]["reason"]` says why (the
+   preferred layer's failure first, then the other layers'). Coupled pairs are never rip-up victims.
 3. **Tune** (`bdgen.layout.lengthmatch`): the shorter half of each pair gets bumps on its outer side; every
    group member is brought up to the longest, pairs with coupled bumps (one serpentine on the centreline,
    offset to both halves). Every bump is checked before it is laid, so tuning cannot add a finding.
@@ -83,6 +98,11 @@ Read in the summary: `pairs_routed`, `pairs_coupled`, `max_intra_pair_skew_mm`, 
 `skew_unchecked` (no tolerance declared: not a pass), `length_groups` (spread against tolerance, `ok`,
 `unrouted`), `unrouted_nets`, `route_gate_removed`. A group with an unrouted member, or one the tuner
 could not lengthen (`report["tuning"]["short"]`), is `ok: false`.
+
+Measured on the bundled example (seeds 0/1/2, 2026-12-31): the stage was +0.5, -4.2 and 0.0 points against the
+router alone with 14-16 of 40 pairs coupled; pairs first is worth about +1.9 points and coupling costs about 1 point
+(knowledge/routing_practice.md). Compare against the router alone on more than one seed before trusting it, and run
+tools/tidy_routes.py plus tools/route_metrics.py on the written board to see what is left for clean-up.
 
 What it does not do: the completion steps that need a KiCad board (`tools/hop_router.py`,
 `tools/stitch_pads.py`, `tools/rm_dangling.py`) run after the board is written; skew on a pair with a
@@ -521,7 +541,14 @@ The measures genuinely differ and the difference is not cosmetic:
 - `layout.matched_distance` → `_pad_distance`, **closest pad-to-pad on a shared
   net**
 - `layout.between` → `cost.between_distances`, **point to segment on courtyard
-  centres**, with `t` clamped by the bias
+  centres**, with `t` clamped by `cost.between_band` (the bias, or a declared
+  `fraction` band)
+- the placement contracts (`layout.cluster`, `layout.decoupling`,
+  `layout.esd_first`, `layout.crystal`, `layout.analog_separation`,
+  `layout.envelope`, `layout.height_limit`, `layout.matched_group`) →
+  each contract's own `findings()` in `bdgen/layout/contracts.py`; the rule,
+  the cost term `cost.contract_cost` and the repair's `true_penalty` all call
+  it, so there is nothing to reimplement
 
 So: import the rule's function and call it. `feasibility.true_penalty()` does
 exactly that, and exists because `part_penalty()` -- the cheap proxy -- got it
@@ -1299,7 +1326,46 @@ sealed and whether corridors line up, and no scalar over bins carries that.
 which `pipeline.run` now exposes, is negative at both values tried.
 
 **Screen placements by routing them.** It is the only evaluator that works
-here, and rank on the impedance-class count as well as completion.
+here, and rank on the impedance-class count as well as completion. What a
+cheap estimate *can* do is say where to look: `bdgen routability` (next
+sections) names regions and BGA sides, and is scored per pad against a
+router's opens rather than as one number per placement.
+
+## Routability feedback before routing: `bdgen routability`
+
+Run it on every placement before routing it, and on a placed board before handing it to a router:
+
+```
+python -m bdgen.cli routability BOARD.kicad_pcb --png heat.png --json routability.json
+python -m bdgen.cli routability --design MODULE              # places (minutes), then estimates
+python -m bdgen.cli routability BOARD.kicad_pcb --drc ROUTED.drc.json   # score it against a router's opens
+```
+
+In code: `routability.estimate(ctx, layout, Rules.from_stack(stack, ESCAPE))` (under a second for 470 parts),
+`routability.cost_hook(ctx, rules)` for a placer (`f(layout) -> float`, 0 = nothing over), and the warning
+rule `layout.routability`, whose thresholds come from the layout spec's optional `routability:` section. It
+reports, with board coordinates (and KiCad's on a board file) and the parts in each region:
+
+- **BGA escape per side and ring**: signal balls against the channels between balls (outer layer) and
+  between escape vias (other layers) at the track and via rules; layers needed against signal layers had;
+  rings left over; pairs that must split where a channel takes one track; whether the edge band outside each
+  side has room for the balls escaping on the outer layer.
+- **Congestion**: RUDY per spanning-tree edge against tracks *counted* across each cell on each routing
+  layer, with pads, holes, supply pours, locked copper and the expected vias taken out.
+- **Via budget**: plane-pad ties, inner-layer escapes and expected layer changes against legal via sites
+  (gap sites one by one inside a ball field).
+
+How to read it, from the measurements in knowledge/routing_completion.md ("Routability estimate before
+routing"):
+
+- **A named region is a place to look, not a verdict.** On one board the pads in its hot cells were left
+  open about twice as often as others; on another, no more often. Act on the BGA findings first (they are
+  arithmetic on the rules), then the via regions, then congestion.
+- **Give it the real rules.** The hole-to-copper rule decides whether a trace fits between two escape vias;
+  on a board file the minimums are read from the project file, in memory from the design's `ESCAPE`.
+- **Fixes by kind**: BGA over capacity: a layer, a finer via class or via-in-pad, or move signals to outer
+  rings by pin swap; via region: spread the decoupling or take it to the other side with its own sites;
+  congestion: rotate or move the part whose nets cross the region (the region lists them).
 
 ## Negotiated congestion: run it, but know what it buys
 

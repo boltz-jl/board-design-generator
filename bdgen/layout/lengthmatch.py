@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from bdgen.layout import copper
 from bdgen.layout.model import Segment
 from bdgen.layout.serpentine import (SQRT2, bump_gain, bump_height, bump_path,
+                                     coupled_mitre, coupled_path,
                                      offset_polyline, path_len, seg_seg_dist)
 
 
@@ -299,7 +300,7 @@ class Tuner:
         # The mitre has to be long enough to survive the offset: at a 45
         # degree corner the inner half loses ``|e| tan(22.5)`` of each mitre
         # leg, so a 0.05 mm mitre folds back on a 0.27 mm pair.
-        c = min(sp / 4.0, max(0.05, 0.4 * abs(e)))
+        c = coupled_mitre(sp, e, 0.05)
         for k in range(1, kmax + 1):
             per = add / k
             h = bump_height(per, c)
@@ -318,14 +319,10 @@ class Tuner:
                     if off < 0 or off > room - span:
                         continue
                     ts = t0 + o.margin_mm + lead + off
-                    cs = at(C, ts)
-                    cpts = [at(C, ts - lead)] + bump_path(cs, u, nb, sp, h,
-                                                          k, c) \
-                        + [at(C, ts + span + lead)]
-                    pP = offset_polyline(cpts, -e / 2)
-                    pN = offset_polyline(cpts, e / 2)
-                    if pP is None or pN is None:
+                    row = coupled_path(at(C, ts), u, nb, e, sp, h, k, c, lead)
+                    if row is None:
                         continue
+                    _, pP, pN = row
                     fullP = [(sp_.x0, sp_.y0)] + pP + [(sp_.x1, sp_.y1)]
                     # N may run either way along u
                     if (sn_.x1 - sn_.x0) * u[0] + (sn_.y1 - sn_.y0) * u[1] > 0:

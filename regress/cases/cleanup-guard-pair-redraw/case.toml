@@ -1,0 +1,5 @@
+id = "cleanup-guard-pair-redraw"
+origin = "Reproduced on a synthetic board, KiCad 10, 2026-12-30: a *_P/*_N pair coupled at 0.25 mm with the same odd-angle jog in both halves; redraw45 and octi_reroute re-drew each half on its own, one bending first and the other last, and the pair ran 0.2 mm of 12 mm at its gap."
+description = "Clean-up tools treated the halves of a pair as two nets. The guard must see the coupling lost and revert both halves together; redraw45, angle_fix and octi_reroute now leave declared pairs alone (routing.pairs or *_P/*_N)."
+run = "python -I check.py"
+expect_exit = 0

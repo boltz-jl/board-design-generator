@@ -19,7 +19,7 @@ When a learning changes how a task should be done, update the skill for that tas
 | [routing_practice.md](routing_practice.md) | rules for every net (outer layers, geometry, joints, loops, pairs) and the scripted clean-up |
 | [routing_rules.md](routing_rules.md) | which routing-practice statements the `route.*` rules check on the board, which are checked elsewhere, which stay guidance |
 | [pcb_standards.md](pcb_standards.md) | IPC-6012 classes, IPC-2221B spacing and lands, high-reliability design-rule limits, choosing a build standard |
-| [placement.md](placement.md) | block-first placement, decoupling under BGAs, floorplan iteration, the constraint repair gate and joint moves |
+| [placement.md](placement.md) | block-first placement, decoupling under BGAs, floorplan iteration, the constraint repair gate and joint moves, placement contracts, routability as a placement objective, bus corridors, escape budget |
 | [schematic_generation.md](schematic_generation.md) | generating KiCad schematics from code |
 | [power_simulation.md](power_simulation.md) | power-electronics simulation with bdgen.sim: models, runs, checks, lessons |
 | [kicad_python.md](kicad_python.md) | pcbnew / kicad-cli scripting pitfalls |
@@ -29,6 +29,7 @@ When a learning changes how a task should be done, update the skill for that tas
 | [design_document.md](design_document.md) | the design document: baseline design only, structure, one analysis chapter per discipline, results only from the board that will be built |
 | [power_design.md](power_design.md) | regulator capacitors (type, at the pin, feed-forward), soft-start against trips, reset thresholds against load minimums, eFuse OV dynamics, power-down sequencing, copper under BGAs |
 | [simulation_tools.md](simulation_tools.md) | command-line open-source/free simulation toolchain: ngspice (with vendor PSpice models), Elmer FEM, openEMS + gerber2ems, scikit-rf, PyBERT; install traps and validation habits |
+| [rf_layout.md](rf_layout.md) | shielding-can walls on fenced lands (simulated against the slot rule of thumb), openings and vents; RF transmission lines the stack-up model lacks |
 | [supervisor_testing.md](supervisor_testing.md) | power supervisor firmware: the 12 fault classes, how to fake the hardware, what each test checks |
 | [system_engineering.md](system_engineering.md) | interfaces between units: why each unit's own check is not enough, the cross-unit checker and the system-engineer agent |
 | [agent_teams.md](agent_teams.md) | specialist agents on one board: roles, who may write, how reviews join, join points with conflict and contract checks, planted-fault test |

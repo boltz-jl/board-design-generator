@@ -2,6 +2,7 @@
 """Write the fab report and the manifest for one board release (standard library only).
 
     python3 tools/fab_report.py PACKAGE --board BOARD.kicad_pcb --stock PACKAGE/stock_price_<date>.json
+        --netcheck PACKAGE/gerber_netcheck.txt
         [--ready fab_ready.json] [--drc DRC_SUMMARY.txt] [--layout-pass REPORT.md] [--quote QUOTE.json]
         [--title "Power board rev A"] [--owner LOGIN] [--vendor JLCPCB]
 
@@ -21,12 +22,19 @@ Writes into PACKAGE:
                         result=PASS|FAIL -->
                    which tools/repo_check.py can read.
 
+--netcheck: the output of `tools/gerber_check.py netcheck <gerber zip> --ipc <board>.ipc`, saved in the package (so the
+manifest covers it). It rebuilds connectivity from the Gerber copper and the plated drill hits and compares it with the
+IPC-D-356 netlist: the check of the files the board house builds from, not of the design database. The result FAILs
+on any short, open, pad without copper or undrilled through pad, and when the zip or the netlist it names is not the
+one in the package (sha256). Designed shorts through net-tie parts are listed, not failed. Only `--no-netcheck REASON`
+skips it, and the reason is printed in the report.
+
 --quote: JSON written by whoever read the quote: {"vendor", "source", "date", "boards", "currency", "pcb",
 "assembly", "parts", "shipping", "lead_days", "notes"}; any value may be null. Without it the report says the
 bare-board and assembly price is still to be quoted.
 
 Exit 2 when the result is FAIL (an open requirement failure or an incomplete requirements check, a readiness FAIL, a
-stock FAIL, or a missing package file), 0 otherwise.
+stock FAIL, a missing or failing Gerber netlist check, or a missing package file), 0 otherwise.
 """
 import argparse
 import datetime as dt
@@ -34,6 +42,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -64,11 +73,46 @@ def money(v, cur):
     return "-" if v is None else "%s %.2f" % (cur or "", v)
 
 
+NETCHECK_SUMMARY = re.compile(r"SUMMARY shorts (\d+), opens (\d+), pads without copper (\d+), undrilled (\d+)")
+NETCHECK_INPUT = re.compile(r"INPUT release=(\S+) sha256=([0-9a-f]{64}) ipc=(\S+) sha256=([0-9a-f]{64})")
+
+
+def netcheck(path, package):
+    """(fails, text) for a saved gerber_check.py netcheck output."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    fails = []
+    m = NETCHECK_SUMMARY.search(text)
+    if not m:
+        return ["Gerber netlist check: no SUMMARY line in %s" % os.path.basename(path)], text
+    shorts, opens, nocu, undrilled = map(int, m.groups())
+    for n, what in ((shorts, "short(s)"), (opens, "open(s)"), (nocu, "pad(s) without copper"),
+                    (undrilled, "undrilled through pad(s)")):
+        if n:
+            fails.append("Gerber netlist check: %d %s" % (n, what))
+    i = NETCHECK_INPUT.search(text)
+    if not i:
+        fails.append("Gerber netlist check: no INPUT line, cannot tell which files it checked")
+    else:
+        for name, digest in ((i.group(1), i.group(2)), (i.group(3), i.group(4))):
+            f = os.path.join(package, name)
+            if not os.path.isfile(f):
+                fails.append("Gerber netlist check ran on %s, which is not in the package" % name)
+            elif sha(f) != digest:
+                fails.append("Gerber netlist check ran on another %s (sha256 differs): run it again" % name)
+    return fails, text
+
+
+def netcheck_warnings(text):
+    """WARN lines of the check (a layer feature it could not read: %IPNEG%, %SR%, an unknown aperture)."""
+    return ["Gerber netlist check: " + l[5:].strip() for l in text.splitlines() if l.startswith("WARN")]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package")
     ap.add_argument("--board", required=True)
     ap.add_argument("--stock", required=True)
+    ap.add_argument("--netcheck"); ap.add_argument("--no-netcheck", metavar="REASON")
     ap.add_argument("--ready"); ap.add_argument("--drc"); ap.add_argument("--layout-pass"); ap.add_argument("--quote")
     ap.add_argument("--title"); ap.add_argument("--owner", default="unassigned"); ap.add_argument("--vendor", default="JLCPCB")
     a = ap.parse_args()
@@ -107,6 +151,16 @@ def main():
         warns.append("no fab_ready result given (--ready)")
     else:
         fails += ["fab_ready %s: %s" % (r["check"], r["message"]) for r in ready if r["status"] == "FAIL"]
+    net_text = None
+    if a.netcheck:
+        nf, net_text = netcheck(a.netcheck, P)
+        fails += nf
+        warns += netcheck_warnings(net_text)
+    elif a.no_netcheck:
+        warns.append("Gerber netlist check skipped: %s" % a.no_netcheck)
+    else:
+        fails.append("no Gerber netlist check (--netcheck): run tools/gerber_check.py netcheck on the gerber zip and "
+                     "the .ipc, save the output in the package")
     quote = json.load(open(a.quote, encoding="utf-8")) if a.quote else None
     result = "FAIL" if fails else "PASS"
     board_rel = os.path.relpath(os.path.abspath(a.board), os.path.abspath(P)).replace(os.sep, "/")
@@ -153,6 +207,18 @@ def main():
         w("DRC summary (`%s`):\n\n```\n%s\n```\n" % (os.path.basename(a.drc), open(a.drc, encoding="utf-8").read().strip()[:4000]))
     if a.layout_pass:
         w("Layout pass report: `%s`\n" % os.path.relpath(os.path.abspath(a.layout_pass), os.path.abspath(P)).replace(os.sep, "/"))
+
+    w("## Gerber netlist check\n")
+    if net_text is not None:
+        keep = [l for l in net_text.splitlines()
+                if l.startswith(("INPUT", "pads and vias", "ERROR", "WARN", "INFO", "HINT", "SUMMARY"))]
+        w("From `tools/gerber_check.py netcheck` (`%s`): connectivity rebuilt from the Gerber copper and plated drill "
+          "hits, compared with the IPC-D-356 netlist.\n\n```\n%s\n```\n" % (
+              os.path.basename(a.netcheck), "\n".join(keep[:200])))
+    elif a.no_netcheck:
+        w("Skipped by the person releasing: %s\n" % a.no_netcheck)
+    else:
+        w("Not run.\n")
 
     w("## Parts availability\n")
     w("%d lines. Buckets: %s. Results: %d PASS, %d WARN, %d FAIL.\n" % (

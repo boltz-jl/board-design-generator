@@ -215,7 +215,8 @@ def _constraint_gradient(st: K.PlacementState, weights):
                   (K.between_cost, weights.between),
                   (K.matched_cost, weights.matched),
                   (K.region_cost, weights.region),
-                  (K.cohesion_cost, weights.cohesion)):
+                  (K.cohesion_cost, weights.cohesion),
+                  (K.contract_cost, getattr(weights, "contracts", 0.0))):
         if w == 0.0:
             continue
         _v, ax, ay = fn(st, grad=True)
@@ -334,7 +335,7 @@ def _free_space_search(st: K.PlacementState, board, i: int, clearance: float,
                        step: float = 1.0, max_radius: float = 60.0,
                        evict: bool = True, _depth: int = 0,
                        origin: tuple = None,
-                       region_w: float = 1.0) -> bool:
+                       region_w: float = 1.0, route=None) -> bool:
     """Move component ``i`` to the cheapest position where it fits.
 
     Spiral outwards from where it is.  Last resort for a component the
@@ -352,6 +353,11 @@ def _free_space_search(st: K.PlacementState, board, i: int, clearance: float,
     parts cheaper than ``i`` costs that plus what evicting each blocker is
     estimated to cost. The cheapest wins, and evicted blockers are re-searched
     (without further eviction, so this cannot cascade).
+
+    ``route``, ``(field, weight)``, adds the part's routability cost at the
+    candidate (:meth:`bdgen.layout.routefield.Field.part_cost`, never
+    negative) to its distance, so between two free spots the one off a
+    congested or via-starved cell wins.
     """
     x0, y0, x1, y1 = st.courtyard_boxes()
     others = [j for j in range(st.n)
@@ -451,7 +457,10 @@ def _free_space_search(st: K.PlacementState, board, i: int, clearance: float,
             if len(hit) and not (evict and _depth == 0
                                  and bool(evictable[hit].all())):
                 continue
-            cost = (w_i * (r + region_w * region_overhang(tx, ty))
+            extra = region_w * region_overhang(tx, ty)
+            if route is not None:
+                extra += route[1] * route[0].part_cost(st, i, tx, ty)
+            cost = (w_i * (r + extra)
                     + (evict_cost(hit) if len(hit) else 0.0))
             if cost < best[0]:
                 best = (cost, (tx, ty), tuple(int(j) for j in hit))
@@ -476,17 +485,19 @@ def _free_space_search(st: K.PlacementState, board, i: int, clearance: float,
         home = None if pj is None else (float(st.x[pj]), float(st.y[pj]))
         if not _free_space_search(st, board, j, clearance, step=step,
                                   max_radius=max_radius, evict=False,
-                                  _depth=_depth + 1, origin=home):
+                                  _depth=_depth + 1, origin=home,
+                                  route=route):
             # No spot near the parent: fall back to nearest-free, which is
             # still better than leaving it overlapping.
             _free_space_search(st, board, j, clearance, step=step,
                                max_radius=max_radius, evict=False,
-                               _depth=_depth + 1)
+                               _depth=_depth + 1, route=route)
     return True
 
 
 def _pull_to_parents(st: K.PlacementState, board, clearance: float,
-                     step: float = 0.4, max_radius: float = None) -> dict:
+                     step: float = 0.4, max_radius: float = None,
+                     route=None) -> dict:
     """Move each aux component back towards the parent it serves.
 
     Legalisation, left to itself, is association-blind: it separates whatever
@@ -515,6 +526,15 @@ def _pull_to_parents(st: K.PlacementState, board, clearance: float,
     The search still exits at the *current* distance (``r >= cur``), so this
     costs extra search only for the pairs actually this far apart, not for
     the majority that already resolve in a few millimetres.
+
+    ``route``, ``(field, weight)``, charges the pull ``weight`` times the
+    rise in the part's routability cost
+    (:meth:`bdgen.layout.routefield.Field.part_cost`), so it stops packing
+    support parts into a cell that has run out of via sites. The candidate
+    is the same nearest legal position as without it: scoring every
+    position on the rings instead found closer ones and packed the parts
+    tighter (measured on the bundled example: median support-part distance
+    down by a fifth, via overflow up).
     """
     if max_radius is None:
         max_radius = math.hypot(board.width_mm, board.height_mm)
@@ -622,13 +642,127 @@ def _pull_to_parents(st: K.PlacementState, board, clearance: float,
         if best is not None:
             gain = cur - best[0]
             gain -= child_cost(i, best[1], best[2])
+            if route is not None:
+                field, rw = route
+                gain -= rw * (field.part_cost(st, i, best[1], best[2])
+                              - field.part_cost(st, i))
             if gain > 1e-6:
                 st.x[i], st.y[i] = best[1], best[2]
+                if route is not None:
+                    field.commit(st, i, x0, y0)
                 moved += 1
 
     after = {r: d for r, _p, d in K.association_distances(st)}
     gained = sum(before[r] - after[r] for r in before if r in after)
     return {"moved": moved, "improved_mm": round(gained, 2)}
+
+
+def _assoc_dist(st: K.PlacementState, k: int, x: float, y: float) -> float:
+    """Aux ``k``'s pad to its parent's nearest supply pad with the aux at
+    ``(x, y)``: the distance ``_pull_to_parents`` minimises."""
+    i = int(st.assoc_aux[k])
+    j = int(st.assoc_parent[k])
+    ca, sa, mirror = st._rot_terms()
+    pads = st.assoc_parent_pads[k]
+    plx = pads[:, 0]
+    ply = pads[:, 1] * mirror[j]
+    px = st.x[j] + plx * ca[j] - ply * sa[j]
+    py = st.y[j] + plx * sa[j] + ply * ca[j]
+    alx = st.assoc_aux_local[k, 0]
+    aly = st.assoc_aux_local[k, 1] * mirror[i]
+    ax = x + alx * ca[i] - aly * sa[i]
+    ay = y + alx * sa[i] + aly * ca[i]
+    return float(np.min(np.hypot(px - ax, py - ay)))
+
+
+def _route_relief(st: K.PlacementState, board, clearance: float, route,
+                  reach: float = 2.5, step: float = 0.5, passes: int = 2,
+                  max_area: float = 25.0, skip=()) -> dict:
+    """Step small parts off congested or via-starved cells, where it is cheap.
+
+    The legal layout's routability prices (:mod:`bdgen.layout.routefield`)
+    say which parts stand where routing will run short. Each free part of at
+    most ``max_area`` mm2 with a positive price, dearest first, is offered
+    every legal position within ``reach`` mm on rings ``step`` apart, scored
+    as the change in its signal nets' HPWL, plus the change in its distance
+    to the parent it serves (raw millimetres, as ``_pull_to_parents``
+    counts it), plus ``weight`` times the change in its price. The best
+    strictly negative change among positions with a strictly lower price is
+    taken (without that condition the pass pulled support parts closer to
+    their parents and packed them tighter: measured, the bundled example's
+    median support-part distance fell by a third and its via overflow
+    rose). ``passes`` rounds, the prices refreshed between them. Legal in, legal out: every candidate is checked
+    for overlap, the outline and the keepouts, and a part with a block
+    region stays inside it. Parts named in ``skip`` are not moved.
+    """
+    field, rw = route
+    aux_of = {int(a): k for k, a in enumerate(getattr(st, "assoc_aux", ()))}
+    skip = {st.idx[r] for r in skip if r in st.idx}
+    regions = getattr(st, "region_of", {}) or {}
+    bx0, by0, bx1, by1 = st.courtyard_boxes()
+
+    def in_region(i, x, y):
+        reg = regions.get(i)
+        if reg is None:
+            return True
+        dx, dy = x - st.x[i], y - st.y[i]
+        return (bx0[i] + dx >= reg[0] - 1e-9 and by0[i] + dy >= reg[1] - 1e-9
+                and bx1[i] + dx <= reg[2] + 1e-9
+                and by1[i] + dy <= reg[3] + 1e-9)
+    moved = 0
+    gained = 0.0
+    for p in range(passes):
+        if p:
+            field.refresh(st)
+        bx0, by0, bx1, by1 = st.courtyard_boxes()
+        prices = [(field.part_cost(st, i), i) for i in range(st.n)
+                  if not st.locked[i] and st.cw[i] * st.ch[i] <= max_area
+                  and i not in skip]
+        prices = [(c, i) for c, i in prices if c > 1e-6]
+        prices.sort(reverse=True)
+        for c0, i in prices:
+            x0, y0 = st.x[i], st.y[i]
+            k = aux_of.get(i)
+
+            def score(x, y):
+                st.x[i], st.y[i] = x, y
+                v = K.local_cost(st, i, board, 0.0, 0.0)
+                if k is not None:
+                    v += _assoc_dist(st, k, x, y)
+                pc = field.part_cost(st, i)
+                return v + rw * pc, pc
+
+            base, pc0 = score(x0, y0)
+            best = None
+            r = step
+            while r <= reach + 1e-9:
+                m = max(8, int(2 * math.pi * r / step))
+                for a in range(m):
+                    th = 2.0 * math.pi * a / m
+                    tx, ty = x0 + r * math.cos(th), y0 + r * math.sin(th)
+                    st.x[i], st.y[i] = x0, y0
+                    if not in_region(i, tx, ty):
+                        continue
+                    st.x[i], st.y[i] = tx, ty
+                    if _overlaps_any(st, i, clearance) or \
+                            not _inside(st, board, i):
+                        continue
+                    v, pc = score(tx, ty)
+                    # a relief move must lower the price: wirelength and
+                    # the parent distance only choose among those that do,
+                    # or the pass packs support parts tighter
+                    if (pc < pc0 - 1e-9 and v < base - 1e-6
+                            and (best is None or v < best[0])):
+                        best = (v, tx, ty)
+                r += step
+            if best is None:
+                st.x[i], st.y[i] = x0, y0
+            else:
+                st.x[i], st.y[i] = best[1], best[2]
+                field.commit(st, i, x0, y0)
+                moved += 1
+                gained += base - best[0]
+    return {"moved": moved, "gained": round(gained, 2)}
 
 
 def _repair_constraints(st: K.PlacementState, board, clearance: float,
@@ -654,9 +788,19 @@ def _repair_constraints(st: K.PlacementState, board, clearance: float,
     It does not touch ``_pull_to_parents``: that one works, and rewriting it to
     be general regressed several pairs badly enough to be reverted.
     """
+    from bdgen.layout import contracts as _contracts
+    cons = getattr(st.ctx, "constraints", None)
+    contract_items = _contracts.items(cons)
+    view = _contracts.StateView(st) if contract_items else None
+
     def cost_for(i):
         """This part's contribution to the constraints that name it."""
         total = 0.0
+        if contract_items:
+            ref = st.refs[i]
+            total += sum(f.excess for c in contract_items
+                         for f in c.findings(view, only=ref)
+                         if f.severity == "error")
         for k, ia, ib, bias in getattr(st, "between", ()):
             if i in (k, ia, ib):
                 total += _between_one(st, k, ia, ib, bias)
@@ -673,6 +817,12 @@ def _repair_constraints(st: K.PlacementState, board, clearance: float,
     for entries in getattr(st, "matched_sets", ()):
         for e in entries:
             involved.update((e[0], e[1]))
+    if contract_items:
+        # the parts a contract finding names now (an envelope's intruders
+        # included), not every part a contract could ever touch
+        for f in _contracts.findings(view, cons):
+            if f.severity == "error" and f.excess > 0.0:
+                involved.update(st.idx[r] for r in f.refs if r in st.idx)
     movable = sorted((i for i in involved if not st.locked[i]),
                      key=lambda i: st.cw[i] * st.ch[i])
     if not movable:
@@ -720,8 +870,8 @@ def _between_one(st, k, ia, ib, bias) -> float:
     vx, vy = bx - ax, by - ay
     L2 = vx * vx + vy * vy
     t = 0.0 if L2 < 1e-12 else (((cx[k] - ax) * vx + (cy[k] - ay) * vy) / L2)
-    lo, hi = min(bias, 0.5), max(bias, 0.5)
-    t = min(max(t, lo), hi) if hi > lo else bias
+    lo, hi = K.between_band(bias)
+    t = min(max(t, lo), hi) if hi > lo else lo
     return math.hypot(ax + t * vx - cx[k], ay + t * vy - cy[k])
 
 
@@ -763,6 +913,16 @@ def legalize(ctx, layout: Layout, clearance: float = DEFAULT_CLEARANCE_MM,
     board = ctx.board
     st = K.PlacementState(ctx, layout)
     before = K.evaluate(st, board, weights=weights)
+    # Routability term (bdgen.layout.routefield), when the pipeline attached
+    # one and the weights turn it on: prices from the global placement for
+    # the fallback search, refreshed on the legal layout for the pull.
+    field = getattr(ctx, "route_field", None)
+    rw = float(getattr(weights, "route", 0.0) or 0.0) if weights else 0.0
+    if field is not None:
+        rw *= float(field.opt.get("legalize_scale", 1.0))
+    route = (field, rw) if field is not None and rw > 0 else None
+    if route is not None:
+        field.refresh(st)
 
     axes = relative_axes(st, clearance)
     used, leftover, constraint_moves = _resolve(
@@ -782,7 +942,7 @@ def legalize(ctx, layout: Layout, clearance: float = DEFAULT_CLEARANCE_MM,
             if st.locked[i]:
                 continue
             if _overlaps_any(st, i, clearance):
-                if _free_space_search(st, board, i, clearance):
+                if _free_space_search(st, board, i, clearance, route=route):
                     rescued.append(st.refs[i])
                 else:
                     failed.append(st.refs[i])
@@ -790,7 +950,13 @@ def legalize(ctx, layout: Layout, clearance: float = DEFAULT_CLEARANCE_MM,
     grid_reverts = []
     pull = {"moved": 0, "improved_mm": 0.0}
     if pull_to_parents:
-        pull = _pull_to_parents(st, board, clearance)
+        if route is not None:
+            field.refresh(st)
+        pull = _pull_to_parents(st, board, clearance, route=route)
+    relief = None
+    if route is not None:
+        field.refresh(st)
+        relief = _route_relief(st, board, clearance, route)
     repair = _repair_constraints(st, board, clearance)
 
     if grid:
@@ -849,6 +1015,9 @@ def legalize(ctx, layout: Layout, clearance: float = DEFAULT_CLEARANCE_MM,
         "net_separation_before": round(before["net_separation"], 3),
         "net_separation_after": round(after["net_separation"], 3),
     }
+    if route is not None:
+        layout.provenance["legalize"]["route_field"] = field.stats()
+        layout.provenance["legalize"]["route_relief"] = relief
     return layout
 
 

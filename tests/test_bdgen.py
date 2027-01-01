@@ -221,6 +221,47 @@ def test_ldo_without_headroom_rejected():
     assert any(v.rule == "power.rail_tree" for v in rep.errors)
 
 
+def test_negative_ldo_compares_magnitudes():
+    """A -8 V -> -5 V LDO is legal (it drops towards zero); -5 V -> -8 V is not."""
+    lib = standard_library()
+    b = BoardBuilder("t", lib)
+    b.rail("VNEG_IN", -8.0, kind="input")
+    b.rail("VNEG_OUT", -5.0, parent="VNEG_IN", kind="ldo")
+    rep = standard_ruleset().run(b.build())
+    assert not [v for v in rep.errors if v.rule == "power.rail_tree"]
+
+    b = BoardBuilder("t", lib)
+    b.rail("VNEG_IN", -5.0, kind="input")
+    b.rail("VNEG_OUT", -8.0, parent="VNEG_IN", kind="ldo")
+    rep = standard_ruleset().run(b.build())
+    assert any(v.rule == "power.rail_tree" for v in rep.errors)
+
+    # a linear regulator cannot turn +5 V (or 0 V) into -5 V
+    for vin in (5.0, 0.0):
+        b = BoardBuilder("t", lib)
+        b.rail("VIN", vin, kind="input")
+        b.rail("VNEG_OUT", -5.0, parent="VIN", kind="ldo")
+        rep = standard_ruleset().run(b.build())
+        assert any(v.rule == "power.rail_tree" for v in rep.errors), vin
+
+    b = BoardBuilder("t", lib)
+    b.rail("VNEG_IN", -5.2, kind="input")
+    b.rail("VNEG_OUT", -5.0, parent="VNEG_IN", kind="ldo")
+    rep = standard_ruleset().run(b.build())
+    assert any(v.rule == "power.rail_tree" for v in rep.warnings)
+
+
+def test_height_table_sma_pattern_does_not_match_sma_diode():
+    from bdgen.layout.height import table_height
+    assert table_height("Connector_Coaxial:SMA_Samtec_SMA-J-P-H-ST-EM1_EdgeMount")[0] == 5.0
+    assert table_height("SMA_Amphenol_132134_Vertical")[0] == 5.0
+    assert table_height("Diode_SMD:D_SMA")[0] != 5.0
+    assert table_height("Diode_SMD:D_SMA_Handsoldering")[0] != 5.0
+    assert table_height("Diode_SMD:D_SMA")[0] == 2.6
+    assert table_height("Diode_SMD:D_SMC_Handsoldering")[0] == 2.6
+    assert table_height("Package_DIP:DIP-8_W7.62mm_SMDSocket_SmallPads")[0] != 5.0
+
+
 def test_over_budget_rail_rejected():
     lib = standard_library()
     b = BoardBuilder("t", lib)
@@ -5364,3 +5405,21 @@ def test_single_pullup_not_flagged():
     b.resistor("10k", "PG_ALL", "GND")    # a pull-down to another rail is not a parallel pull-up
     rep = standard_ruleset().run(b.build())
     assert not [v for v in rep.violations if v.rule == "erc.parallel_pullup"]
+
+
+def test_bottom_footprint_has_one_layer_node():
+    """A bottom-side footprint carries exactly one top-level `layer`, and it is B.Cu.
+
+    The library module's own `(layer "F.Cu")` used to be copied after the head the emitter writes; KiCad 10
+    keeps the last one, so every bottom part loaded on the top.
+    """
+    from bdgen import sexpr
+    from bdgen.backends import kicad_pcb
+    mod = kicad_pcb._load_footprint("Capacitor_SMD:C_0402_1005Metric")
+    if mod is None:
+        pytest.skip("KiCad footprint library not found")
+    for side, want in (("top", "F.Cu"), ("bottom", "B.Cu")):
+        fp = kicad_pcb._place_footprint(mod, "Capacitor_SMD:C_0402_1005Metric", "C1", "100nF", 10.0, 10.0, 90.0,
+                                        "t", {}, {}, side=side)
+        layers = [str(c[1]) for c in fp if isinstance(c, list) and sexpr.head(c) == "layer"]
+        assert layers == [want], (side, layers)

@@ -26,7 +26,9 @@ python -m bdgen.cli check example_board --package FCVG784                  # eve
 ```
 
 Export, ERC, DRC and layout need KiCad 10 (9 works with known gaps): `winget install KiCad.KiCad`, or apt / brew.
-KiCad is found automatically; override with `KICAD_CLI`, `KICAD_PYTHON` and `KICAD_SYMBOL_DIR`. The tests:
+KiCad is found automatically; override with `KICAD_CLI`, `KICAD_PYTHON` and `KICAD_SYMBOL_DIR`. Working checks (DRC, ERC)
+can run on [Kelvin](https://github.com/hridaya423/kelvin) instead with `BDGEN_EDA=kelvin` (`KELVIN_CLI` for its path);
+exports and stage gates always run KiCad ([bdgen/eda.py](bdgen/eda.py)). The tests:
 `python -m pytest tests -q` (most need KiCad's libraries).
 
 ## How it fits together
@@ -263,7 +265,9 @@ bdgen parts [--search TERM]              list the library
 bdgen describe PART                      banks, rails, pins, attributes
 bdgen bind SPEC PART                     solve bank assignment
 bdgen report SPEC REF TARGET             full device-swap analysis
-bdgen check DESIGN [--severity ...]      run all 79 rules
+bdgen check DESIGN [--severity ...]      run all 88 rules
+bdgen routability BOARD.kicad_pcb        BGA escape, congestion and via budget
+                                         of a placement, per region (--png, --json)
 bdgen export DESIGN [--formats ...]      KiCad output + headless ERC
 bdgen tools | bdgen tool NAME k=v        the raw JSON tool surface
 ```
@@ -278,7 +282,7 @@ Exit codes: `0` clean, `2` infeasible or errors present.
 | `bdgen/spec.py` | `BoardSpec` — what the board does, with no device named. |
 | `bdgen/port.py` | Binds a spec to a device. Bank assignment as graph colouring. |
 | `bdgen/synth.py` | Turns a bind plan into real pins and nets. |
-| `bdgen/rules/` | 79 rules across ERC, power, FPGA I/O, decoupling, signal integrity and layout. |
+| `bdgen/rules/` | 88 rules across ERC, power, FPGA I/O, decoupling, signal integrity and layout. |
 | `bdgen/layout/` | Placement and routing: clustering, cost model, placers, legaliser, router, mechanical features. |
 | `bdgen/library/` | Devices, KiCad symbol import, footprint resolution. |
 | `bdgen/backends/kicad.py` | Netlist and schematic emitters (flat, or a paginated hierarchy when the design declares `schematic_blocks`: a contents page plus one or more capped sheets per functional block), `kicad-cli` driver. |

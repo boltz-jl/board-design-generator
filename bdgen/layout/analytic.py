@@ -191,6 +191,12 @@ def _component_gradient(st: K.PlacementState, board, grid, weights,
     gx += weights.between * bgx
     gy += weights.between * bgy
 
+    # placement contracts (bdgen.layout.contracts): zero unless declared
+    if getattr(weights, "contracts", 0.0):
+        _pc, pgx, pgy = K.contract_cost(st, grad=True)
+        gx += weights.contracts * pgx
+        gy += weights.contracts * pgy
+
     _d, dgx, dgy = K.density(st, grid, grad=True)
     gx += weights.density * spread * dgx
     gy += weights.density * spread * dgy
@@ -284,6 +290,13 @@ def place(ctx, layout: Layout, weights: K.Weights = None,
     best = None
     spread = sch.spread0
     ratios = []
+    # Routability term (bdgen.layout.routefield): its prices are refreshed
+    # from the full estimate every `field.every` iterations once spreading
+    # has started -- before that the parts are piled up and the congestion of
+    # a pile says nothing about the board.
+    field = getattr(ctx, "route_field", None) \
+        if getattr(weights, "route", 0.0) else None
+    route_from = None
 
     for it in range(sch.iterations):
         t = it / max(sch.iterations - 1, 1)
@@ -311,6 +324,19 @@ def place(ctx, layout: Layout, weights: K.Weights = None,
         gx, gy = _component_gradient(st, board, grid, weights, c,
                                      sch.ns_pairs, seed + it, spread,
                                      sch.clearance)
+        if field is not None and t >= sch.spread_start:
+            if route_from is None:
+                route_from = it
+            if (it - route_from) % field.every == 0:
+                field.refresh(st)
+                if best is not None:
+                    # rescore the held best against the new prices, so the
+                    # comparison below is between like and like
+                    best = (best[2] + weights.route * field.energy(best[1]),
+                            best[1], best[2])
+            _re, rgx, rgy = field.gradient(st)
+            gx += weights.route * rgx
+            gy += weights.route * rgy
         vx = sch.momentum * vx + (1.0 - sch.momentum) * gx
         vy = sch.momentum * vy + (1.0 - sch.momentum) * gy
 
@@ -355,11 +381,14 @@ def place(ctx, layout: Layout, weights: K.Weights = None,
         # penalty.  Momentum with a shrinking trust region is not monotone, and
         # scoring on wirelength alone picks the most collapsed iterate -- the
         # one legalisation will damage most.
-        score = (K.hpwl(st)
-                 + weights.overlap * K.overlap_area(st, sch.clearance)
-                 + weights.outside * K.outside_area(st, board))
+        base = (K.hpwl(st)
+                + weights.overlap * K.overlap_area(st, sch.clearance)
+                + weights.outside * K.outside_area(st, board))
+        score = base
+        if field is not None and field.ready:
+            score += weights.route * field.energy(st)
         if best is None or score < best[0]:
-            best = (score, st.copy())
+            best = (score, st.copy(), base)
 
     st = best[1]
     st.store(layout)
@@ -372,4 +401,6 @@ def place(ctx, layout: Layout, weights: K.Weights = None,
     layout.provenance["final_spread_weight"] = round(spread, 2)
     layout.provenance["overlap_ratio"] = round(
         K.overlap_ratio(st, sch.clearance), 4)
+    if field is not None:
+        layout.provenance["global_route_field"] = field.stats()
     return layout

@@ -47,6 +47,33 @@ def bump_height(per, c):
     return (per - 4.0 * c * SQRT2 + 4.0 * c) / 2.0 + 2.0 * c
 
 
+def coupled_mitre(s, e, cmin):
+    """Mitre for a coupled row of leg pitch ``s`` on a pair whose halves are
+    ``e`` apart: long enough to survive the offset (at a 45 degree corner the
+    inner half loses ``|e| tan(22.5)`` of each mitre leg), at least ``cmin``
+    and at most a quarter of the pitch."""
+    return min(s / 4.0, max(cmin, 0.4 * abs(e)))
+
+
+def coupled_path(c0, u, nb, e, s, h, k, c, lead):
+    """One coupled bump row for a pair: a centreline of ``lead`` straight,
+    ``k`` bumps from ``c0`` along unit ``u``, out along unit ``nb`` (the left
+    normal of ``u`` or its opposite), ``lead`` straight again; offset to both
+    halves.  ``e`` is the signed offset from the first half (P) to the second
+    (N) along the left normal of ``u``.  Returns ``(centre, P, N)`` point
+    lists, or ``None`` when an offset folds back (a corner too tight for the
+    pair's gap)."""
+    span = 2.0 * s * k
+    start = (c0[0] - u[0] * lead, c0[1] - u[1] * lead)
+    end = (c0[0] + u[0] * (span + lead), c0[1] + u[1] * (span + lead))
+    cpts = [start] + bump_path(c0, u, nb, s, h, k, c) + [end]
+    pP = offset_polyline(cpts, -e / 2.0)
+    pN = offset_polyline(cpts, e / 2.0)
+    if pP is None or pN is None:
+        return None
+    return cpts, pP, pN
+
+
 def path_len(pts):
     return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
 

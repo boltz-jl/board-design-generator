@@ -46,7 +46,17 @@ In board-design-generator's order. Each pass is one run of the tool on the copy 
    power hops through a BGA field, each necked route listed in the report.
 2. **Sense and Kelvin lines**: these are laid by hand as pairs. Route only the ones the person names, with
    `--only REGEX --pair-halves REGEX`, and check them by eye.
-3. **The remaining signals, longest first**: `--kinds signal`, then again with `--ripup`.
+3. **The remaining signals, longest first**: `--kinds signal --report passN.json`. When most ends left are
+   "boxed in" or "walled in" with `"escape": false` in the report (stuck on their pin's layer), fan them out first:
+   `tools/fanout_stuck.py IN OUT --from-report passN.json --report fan.json` (add `--bga U1 --bga-via D/H
+   --bga-clearance C` next to a BGA where the rules allow that via, `--cross-pours REGEX` for a ground flood on a
+   routing layer), route again, then `fanout_stuck.py OUT OUT2 --remove-unused fan.json` takes out the fan-outs the
+   pass did not use. Ends still without a site: `tools/fanout_rip.py` with the same options plus `--via-in-pad`
+   (only where the fab fills and caps vias in pads) and `--max-victims 0`; then `--max-victims 1 --limit N` for a
+   few ends at a time, each batch routed again and kept only if the open count fell. Ends blocked by other parts'
+   pads: `tools/move_reroute.py OUT OUT2 --from-report rip.json`, then route the moved parts' nets. Then again
+   with `--ripup`; `--rip-power` lets the rip-up take up unlocked power tracks and
+   vias too (re-laid at their class width), for the person to check.
 4. **Plane-net pads**: `--kinds plane` (a tie to a via of the plane, or a new via into the fill), then
    `tools/stitch_pads.py` for pads the router could not tie.
 5. **Across a ground flood**: when most ends left are "walled in" and a ground flood on a routing layer surrounds
@@ -72,12 +82,32 @@ After each pass:
   window, a preferred direction) before trying again. `--strip-own` removes the router's own earlier copper (the
   group "hop_router") when you want to start a layer of passes again.
 
+## When the passes stall: by hand
+
+The router places no via inside a pad and gives up where other nets' unlocked copper fences an end. Then:
+
+- Triage every open end: the nearest via site of its net within 1 mm, and what blocks it (`tools/via_site.py
+  --search 1`). An end with a clear site only inside its pad: place that via yourself, then run the router with
+  `--only` that net. An end blocked by one or two movable tracks: move those tracks aside (keep their corners at
+  45 degrees and their width), place the via, route.
+- Check every hand edit with DRC at once, against the last gated board, not against the previous edit (a finding
+  carried over from a bad edit looks "not new" the next time). A fast DRC program (Kelvin) makes this a few seconds.
+- Before shrinking vias to free room, use `tools/via_shrink.py` (it keeps every own-net contact).
+- Read the rule a DRC finding names before blaming a net class (`knowledge/routing_completion.md`, "Hand routing
+  the tail").
+- `--max` (the longest connection tried, default 50 mm) silently skips long connections: raise it before raising the
+  rip-up limits.
+
 ## What the tool cannot do, and what to do instead
 
-- **Pairs and impedance nets**: left alone by design. Hand them to the pair router or the person.
-- **"start/goal end boxed in"**: the pin has no free cell at the clearance. Follow "Boxed-in pins: the order of
-  fixes" in `knowledge/routing_completion.md` (`tools/via_site.py`, the small via, a bigger pocket, moving or
-  flipping the part with `tools/fit_part.py`).
+- **Pairs and impedance nets**: left alone by design. Hand them to the pair router or the person. Length-match a
+  routed pair with `tools/length_tune.py --pair P,N=MM` (coupled bumps), not half by half.
+- **"start/goal end boxed in"**: the pin has no free cell at the clearance. Fan it out (`tools/fanout_stuck.py`:
+  its report says what blocks the sites: pads mean placement, movable copper means rip-up), then follow "Boxed-in
+  pins: the order of fixes" in `knowledge/routing_completion.md` (`tools/via_site.py`, the small via, a bigger
+  pocket, moving or flipping the part with `tools/fit_part.py` or, for many ends, `tools/move_reroute.py`).
+- **Pins inside a BGA field**: the router places no via inside a `--bga` courtyard unless `--bga-via D/H` names one
+  the board's rules allow there (a BGA-area rule in the `.kicad_dru`); without it such pins cannot escape.
 - **"no path in the window"**: try a wider `--win`, `--vias` with `--small-via`, then `--ripup`; if it still fails,
   look at what walls the route in before changing anything else.
 - **Pours**: the router keeps other nets' pours on the routing layers whole. Allow crossing (`--cross-pours`) only

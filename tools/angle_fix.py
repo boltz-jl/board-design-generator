@@ -19,6 +19,11 @@ net's track), keep-out rule areas and the board edge (--edge inside the outline'
 Locked tracks and vias are never moved. Set the clearances to the fabricator's rules plus about 0.01 mm (the
 defaults are JLCPCB's 4- and 6-layer rules with that margin). Run DRC with unconnected items after every pass
 (knowledge/routing_practice.md, "Tidy passes can open a near-T junction"). Typical use: tools/tidy_pipeline.sh.
+
+Pairs (routing.pairs of --layout-spec, and *_P/*_N nets) are left alone: one half moved alone loses its coupling
+(regress case cleanup-guard-pair-redraw). The clean-up guard (bdgen/cleanup_guard.py) then checks the output and
+puts back, net by net, any net whose copper fell into more pieces (a T or near-T left open), locked copper moved,
+or a pair or length group pushed past its declared budget (--layout-spec, --guard-cl, --no-guard; OUT.guard.json).
 """
 import argparse
 import os
@@ -27,6 +32,9 @@ import math, itertools, collections  # noqa: E401
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _boardgeo as bg  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bdgen import cleanup_guard  # noqa: E402
 
 bg.use_pylib()
 
@@ -43,13 +51,16 @@ ap.add_argument("--hole-cl", type=float, default=0.345, help="hole to another ne
 ap.add_argument("--edge", type=float, default=0.33, help="copper inside the board outline's bounding box (mm)")
 ap.add_argument("--hole-hole", type=float, default=0.51, help="hole to hole, different nets (mm)")
 ap.add_argument("--via-track", type=float, default=0.26, help="via drill to another net's track; same-net hole gap (mm)")
+cleanup_guard.add_args(ap)
 A = ap.parse_args()
 IN, OUT = A.inp, A.out
+PAIRNETS = cleanup_guard.pair_nets(IN, cleanup_guard.load_routing(A.layout_spec))
 CL, HCL, PCL, EDGE, HH, VT = A.cl, A.hole_cl, A.pad_cl, A.edge, A.hole_hole, A.via_track
 b = pcbnew.LoadBoard(IN); T = pcbnew.ToMM; F = pcbnew.FromMM
 DEAD = []  # removals deferred: KiCad's Python loses the track list after b.Remove() mid-script
 cu = [l for l in b.GetEnabledLayers().CuStack()]
 def U(x): return x.m_Uuid.AsString()
+def held(x): return x.IsLocked() or x.GetNetname() in PAIRNETS   # never moved: locked copper, and pairs
 def P(v): return (round(T(v.x), 4), round(T(v.y), 4))
 tracks = [t for t in b.GetTracks() if t.GetClass() == 'PCB_TRACK']
 vias = [t for t in b.GetTracks() if t.GetClass() == 'PCB_VIA']
@@ -115,11 +126,20 @@ def ang_ok(a, c):
     return min(an, 45 - an) < 0.3
 ends = collections.defaultdict(list)
 for t in tracks:
-    if t.IsLocked(): continue
+    if held(t): continue
     ends[(t.GetLayer(), t.GetNetCode(), P(t.GetStart()))].append((t, 'S'))
     ends[(t.GetLayer(), t.GetNetCode(), P(t.GetEnd()))].append((t, 'E'))
 def other(t, w): return P(t.GetEnd()) if w == 'S' else P(t.GetStart())
+heldtr = collections.defaultdict(list)    # (layer, net) -> held tracks: a joint on one of them never moves
+for t in tracks:
+    if held(t): heldtr[(t.GetLayer(), t.GetNetCode())].append((P(t.GetStart()), P(t.GetEnd()), T(t.GetWidth()) / 2))
+def _sd(p, a, c):
+    vx, vy = c[0] - a[0], c[1] - a[1]; L2 = vx * vx + vy * vy
+    q = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+    return math.hypot(p[0] - a[0] - q * vx, p[1] - a[1] - q * vy)
 def anchored(pt, net, l):
+    # on locked copper (its end, or a T on its middle): moving the joint would pull it off what it joins
+    if any(_sd(pt, a, c) <= hw + 1e-4 for a, c, hw in heldtr.get((l, net), ())): return True
     for p in pads:
         if p.GetNetCode() == net and p.IsOnLayer(l) and p.HitTest(pcbnew.VECTOR2I(F(pt[0]), F(pt[1]))): return True
     return any(v.GetNetCode() == net and math.dist(P(v.GetPosition()), pt) < 0.05 for v in vias)
@@ -136,8 +156,10 @@ def bad_track(t):
 cands = [d / 1000 for d in range(-350, 351, 10)]
 # 1) vias
 for v in vias:
-    if v.IsLocked(): continue
+    if held(v): continue
     c0 = P(v.GetPosition()); net = v.GetNetCode()
+    if any(_sd(c0, a, c) <= hw + T(v.GetWidth(l)) / 2 for l in cu for a, c, hw in heldtr.get((l, net), ())):
+        continue                                   # a via that locked copper reaches stays put
     att = [(t, w) for l in cu for (t, w) in ends.get((l, net, c0), [])]
     if not att or not any(bad_track(t) for t, w in att): continue
     best = None
@@ -184,7 +206,7 @@ for key, lst in list(ends.items()):
 # 3) a track end on a pad (not a via) slides inside the pad so the track runs at 0/45/90
 padof = {}
 for t in tracks:
-    if t.IsLocked() or not bad_track(t): continue
+    if held(t) or not bad_track(t): continue
     net, l = t.GetNetCode(), t.GetLayer()
     for w in ('S', 'E'):
         a = P(t.GetStart()) if w == 'S' else P(t.GetEnd()); c = other(t, w)
@@ -211,7 +233,7 @@ def corner_angle(a1, c, a2):
     return math.degrees(math.acos(max(-1, min(1, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))))
 ends = collections.defaultdict(list)
 for t in b.GetTracks():
-    if t.GetClass() != 'PCB_TRACK' or t.IsLocked(): continue
+    if t.GetClass() != 'PCB_TRACK' or held(t): continue
     ends[(t.GetLayer(), t.GetNetCode(), P(t.GetStart()))].append((t, 'S')); ends[(t.GetLayer(), t.GetNetCode(), P(t.GetEnd()))].append((t, 'E'))
 for key, lst in list(ends.items()):
     l, net, c0 = key
@@ -231,7 +253,7 @@ for key, lst in list(ends.items()):
         n.SetLayer(l); n.SetNetCode(net); n.SetWidth(t1.GetWidth()); b.Add(n); fixed += 1
         print('mitre', b.GetNetInfo().GetNetItem(net).GetNetname(), c0, leg); break
 # 5) jogs: a short track between two plain joints collapses into one joint
-for t in [x for x in b.GetTracks() if x.GetClass() == 'PCB_TRACK' and not x.IsLocked()]:
+for t in [x for x in b.GetTracks() if x.GetClass() == 'PCB_TRACK' and not held(x)]:
     a, c = P(t.GetStart()), P(t.GetEnd()); net, l = t.GetNetCode(), t.GetLayer()
     if not short_bad(a, c, net, l): continue
     la = [x for x in ends.get((l, net, a), []) if U(x[0]) != U(t)]; lc = [x for x in ends.get((l, net, c), []) if U(x[0]) != U(t)]
@@ -257,5 +279,6 @@ for t in [x for x in b.GetTracks() if x.GetClass() == 'PCB_TRACK' and not x.IsLo
 ALL = list(b.GetTracks())
 dead = {U(t) for t in DEAD}
 for t in ALL:
-    if U(t) in dead or (t.GetClass() == 'PCB_TRACK' and not t.IsLocked() and P(t.GetStart()) == P(t.GetEnd())): b.Remove(t)
+    if U(t) in dead or (t.GetClass() == 'PCB_TRACK' and not held(t) and P(t.GetStart()) == P(t.GetEnd())): b.Remove(t)
 print("fixed", fixed); bg.save(b, IN, OUT)
+cleanup_guard.run_for_tool(IN, OUT, A)

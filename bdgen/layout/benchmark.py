@@ -355,6 +355,25 @@ def _fp_text(node, kind: str) -> str:
     return ""
 
 
+def _net_ref(node, nets: dict) -> tuple:
+    """``(code, name)`` of an item's ``(net ...)``, in either dialect.
+
+    KiCad up to 9 writes ``(net 12 "NAME")`` (or ``(net 12)`` on tracks, with
+    the board-level table giving the name); KiCad 10 writes ``(net "NAME")``
+    and keeps no table. Read as a number only, the second form loses every
+    net on the board.
+    """
+    net = sexpr.child(node, "net")
+    if not net or len(net) < 2:
+        return 0, ""
+    code = _num(net[1], None)
+    if code is None:
+        return 0, _str(net[1])
+    code = int(code)
+    name = _str(net[2]) if len(net) > 2 else nets.get(code, "")
+    return code, name
+
+
 def _pad_row(pad, nets: dict) -> BoardPad:
     """One pad node to a :class:`BoardPad`.
 
@@ -366,9 +385,7 @@ def _pad_row(pad, nets: dict) -> BoardPad:
     :func:`bdgen.layout.geometry.transform` records.
     """
     p = geo._pad_from_node(pad)
-    net = sexpr.child(pad, "net")
-    code = int(_num(net[1], 0)) if net and len(net) > 1 else 0
-    name = _str(net[2]) if net and len(net) > 2 else nets.get(code, "")
+    code, name = _net_ref(pad, nets)
     return BoardPad(number=p.number, kind=p.kind, local_x=p.x, local_y=p.y,
                     w=p.w, h=p.h, net_code=code, net=name,
                     layers=p.layers)
@@ -378,9 +395,9 @@ def _segment_row(node, nets: dict, arc: bool = False) -> TrackSeg:
     start = sexpr.child(node, "start") or []
     end = sexpr.child(node, "end") or []
     mid = sexpr.child(node, "mid") if arc else None
-    code = int(_num(sexpr.value(node, "net"), 0))
+    _code, name = _net_ref(node, nets)
     return TrackSeg(
-        net=nets.get(code, ""),
+        net=name,
         layer=_str(sexpr.value(node, "layer")),
         x0=_num(start[1] if len(start) > 1 else 0.0),
         y0=_num(start[2] if len(start) > 2 else 0.0),
@@ -399,9 +416,9 @@ def _via_row(node, nets: dict) -> BoardVia:
     kind = "through"
     if len(node) > 1 and not isinstance(node[1], list):
         kind = _str(node[1], "through")
-    code = int(_num(sexpr.value(node, "net"), 0))
+    _code, name = _net_ref(node, nets)
     return BoardVia(
-        net=nets.get(code, ""),
+        net=name,
         x=_num(at[1] if len(at) > 1 else 0.0),
         y=_num(at[2] if len(at) > 2 else 0.0),
         size=_num(sexpr.value(node, "size")),
