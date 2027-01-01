@@ -204,6 +204,10 @@ hand (a via or a short path placed by script and checked by DRC at once; a fast 
   because the same run removed an island elsewhere. The per-net gate after the pass caught it. When a pour net gets
   worse with no new copper of its own, take up, by bisection, the other nets' new routes that cross its pour (a fix
   the router needs); until then, gate per net after every pass. *observed, 2027-01*
+- **A clear via site near an end is not a connection.** A triage that reports the nearest clear via site within
+  1 mm of each open end is for deciding where to work; the site may be outside the pad. Place the via inside the
+  pad, or add the stub to it, and check after saving that what you laid kept its net (knowledge/kicad_python.md,
+  "Saving a board can change the net of new copper"). *observed, 2027-01*
 - **Shrink vias only where every contact survives.** Replacing 0.6/0.3 vias by the 0.45/0.2 board minimum frees
   room, but routers end tracks on the ring and fan-out vias overlap pad edges: shrinking every eligible via opened 72
   connections; keeping only those whose own-net contacts all still touch at the smaller size shrank 583 of 1054 with

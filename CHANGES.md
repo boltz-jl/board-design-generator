@@ -4,6 +4,13 @@ Newest first. One entry per merged PR (or per change that reached main another w
 
 Entries marked `backfilled` were generated on 2026-12-12 from the merged PRs and direct pushes since 2026-12-01 (title and first sentence of the PR description); their significance was not classified.
 
+## 2027-01-01 · notable · save-net-check · #47
+- What: `tools/_boardgeo.save` (used by the board-writing tools) now compares every track's and via's net before and after the save and prints "NET CHANGED on save" for each change, returning the list (`check_nets=False` to skip). knowledge/kicad_python.md "Saving a board can change the net of new copper"; knowledge/routing_completion.md: a clear via site near an end is not a connection. Test in tests/test_completion_tools.py.
+- Why: KiCad 10 gives a via or track that touches only another net's copper that net when the board is saved (both `board.Save` and `pcbnew.SaveBoard`); on a private board a hand-placed via 0.8 mm from its pad touched a ground track and was saved as a ground via, so DRC showed nothing and the intended connection was silently missing.
+- Read first: knowledge/kicad_python.md, last section
+- Affects units: no (a new warning; outputs unchanged)
+- By: boltz-jl
+
 ## 2027-01-01 · routine · changes-by-lines · #49
 - What: tool attribution removed from two By lines (#44, #46 entries).
 - Why: owner rule: By lines name the person only.

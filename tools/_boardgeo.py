@@ -60,18 +60,38 @@ def poly(item, layer):
     return unary_union(out) if out else None
 
 
-def save(b, src, out):
+def save(b, src, out, check_nets=True):
     """Save a board and copy the source board's .kicad_pro and .kicad_dru beside the output. pcbnew.SaveBoard
     writes the project file from the board as loaded; loaded without its .kicad_pro, that is KiCad's default
-    rules, and every later DRC of the output then runs against rules nobody chose."""
+    rules, and every later DRC of the output then runs against rules nobody chose.
+
+    Saving also lets KiCad give a track or via the net of the copper it touches: a via placed on net A that
+    touches only net B's copper is saved on net B (KiCad 10, both board.Save and pcbnew.SaveBoard), so no DRC
+    can see the short and the intended connection is silently lost (knowledge/kicad_python.md). With
+    ``check_nets`` every track and via whose net changed during the save is printed as a "NET CHANGED on save"
+    warning on stderr; the list of (uuid, net before, net after) is returned."""
     import os
     import shutil
+    import sys
     import pcbnew
+    before = {t.m_Uuid.AsString(): t.GetNetname() for t in b.GetTracks()} if check_nets else {}
     pcbnew.SaveBoard(out, b)
+    changed = []
+    if check_nets:
+        for t in b.GetTracks():
+            u = t.m_Uuid.AsString()
+            if u in before and before[u] != t.GetNetname():
+                changed.append((u, before[u], t.GetNetname()))
+        for u, was, now in changed[:20]:
+            print("NET CHANGED on save: %s %s -> %s (likely: it touches only that net's copper)" % (u[:8], was, now),
+                  file=sys.stderr)
+        if len(changed) > 20:
+            print("NET CHANGED on save: %d more" % (len(changed) - 20), file=sys.stderr)
     for ext in (".kicad_pro", ".kicad_dru"):
         s, d = os.path.splitext(src)[0] + ext, os.path.splitext(out)[0] + ext
         if os.path.exists(s) and os.path.abspath(s) != os.path.abspath(d):
             shutil.copyfile(s, d)
+    return changed
 
 
 def outline_rings(b):

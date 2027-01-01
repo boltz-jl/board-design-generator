@@ -225,3 +225,14 @@ stage gate.
   equal to KiCad's own flip on an 0402 and a VSSOP-8; the pads' angles are written 180 degrees from the
   footprint's (pad at -270 in a footprint at -90), which is the same copper for rectangular and round pads and is
   the likely cause. Until the emitter is fixed (TODO.md), count this check on top-side parts only.
+
+## Saving a board can change the net of new copper (2027-01)
+
+- **A via or track that touches only another net's copper takes that net when the board is saved (measured,
+  KiCad 10.0.6):** a via added on net A, placed so it touched a net-B track and no net-A copper, was on net B in
+  memory right after `board.Save()` or `pcbnew.SaveBoard()`, and in the saved file. A DRC of the output then
+  shows no short and no dangling via: the mistake is invisible, and the connection the script meant to make is
+  simply not there. Compare the nets of the items a script created before and after the save (`_boardgeo.save`
+  warns "NET CHANGED on save" on stderr and returns the changes; the tools still exit 0, so a script that
+  must not continue checks the returned list), and treat any change as a failed edit. Found when a hand-placed
+  escape via sat 0.8 mm from its pad, at the nearest clear site a triage had reported, instead of in the pad.

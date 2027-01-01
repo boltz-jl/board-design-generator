@@ -680,3 +680,26 @@ def test_via_shrink_keeps_every_contact_and_skips_locked_and_kept(tmp_path):
     # a --to below the ring minimum is refused
     r = run("via_shrink.py", src, out, "--to", "0.4/0.2")
     assert r.returncode != 0 and "ring" in (r.stdout + r.stderr)
+
+
+# ------------------------------------------------------------------------------------------------ _boardgeo.save
+
+def test_save_reports_a_via_whose_net_changes_on_save(tmp_path):
+    """A via added on net NA that touches only net NB's track comes back on NB when the board is saved; the save
+    helper reports it. A via on NA touching nothing keeps its net and is not reported."""
+    nets = ["NA", "NB"]
+    src = board(tmp_path, nets, [fp("P1", 10, 10, [smd(nets, 1, 0, 0, "NB")]),
+                                 fp("P2", 20, 10, [smd(nets, 1, 0, 0, "NB")]),
+                                 seg(nets, 10, 10, 20, 10, "NB")], name="netsave")
+    out = tmp_path / "o.kicad_pcb"
+    code = ("import sys;sys.path.insert(0,sys.argv[3]);import pcbnew,_boardgeo as bg;F=pcbnew.FromMM\n"
+            "b=pcbnew.LoadBoard(sys.argv[1]);n=b.FindNet('NA')\n"
+            "for x,y in ((15,10.2),(15,20)):\n"
+            " v=pcbnew.PCB_VIA(b);v.SetPosition(pcbnew.VECTOR2I(F(x),F(y)));v.SetWidth(F(0.45));v.SetDrill(F(0.2))\n"
+            " v.SetNet(n);b.Add(v)\n"
+            "ch=bg.save(b,sys.argv[1],sys.argv[2]);print('CHANGED',len(ch),[(c[1],c[2]) for c in ch])")
+    r = subprocess.run([KPY, "-X", "utf8", "-c", code, str(src), str(out), str(ROOT / "tools")],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert "CHANGED 1 [('NA', 'NB')]" in r.stdout, r.stdout + r.stderr
+    assert "NET CHANGED on save" in r.stderr
